@@ -9,10 +9,24 @@
   const ctx = canvas.getContext("2d");
 
   const statusEl = document.getElementById("status-text");
+  const levelEl = document.getElementById("level-text");
   const scoreEl = document.getElementById("score-text");
   const fpsEl = document.getElementById("fps-text");
+  const menuBtn = document.getElementById("menu-btn");
   const toggleBtn = document.getElementById("toggle-btn");
   const resetBtn = document.getElementById("reset-btn");
+
+  const mainMenuEl = document.getElementById("main-menu");
+  const levelMenuEl = document.getElementById("level-menu");
+  const howToPlayMenuEl = document.getElementById("how-to-play-menu");
+
+  const playBtn = document.getElementById("play-btn");
+  const levelSelectBtn = document.getElementById("level-select-btn");
+  const howToPlayBtn = document.getElementById("how-to-play-btn");
+  const levelBackBtn = document.getElementById("level-back-btn");
+  const levelPlayBtn = document.getElementById("level-play-btn");
+  const howBackBtn = document.getElementById("how-back-btn");
+  const levelButtons = Array.from(document.querySelectorAll(".level-btn"));
 
   /**
    * Create a deterministic starfield and floating ice formations.
@@ -44,9 +58,11 @@
   /**
    * Central game state for Fjord Bolometer.
    */
-  function createInitialState() {
+  function createInitialState(selectedLevel = 1) {
     return {
-      running: true,
+      screen: "menu", // "menu" | "levels" | "how" | "playing"
+      running: false, // Game starts only when the player selects Play Game
+      level: selectedLevel,
       elapsedTime: 0,
       score: 0,
       temperature: 0.5, // Normalized bolometer reading (0.0 - 1.0)
@@ -65,6 +81,44 @@
   }
 
   let state = createInitialState();
+
+  /**
+   * Switch between menu overlays and active gameplay.
+   */
+  function setScreen(screenName) {
+    state.screen = screenName;
+    mainMenuEl.classList.toggle("hidden", screenName !== "menu");
+    levelMenuEl.classList.toggle("hidden", screenName !== "levels");
+    howToPlayMenuEl.classList.toggle("hidden", screenName !== "how");
+
+    const inGame = screenName === "playing";
+    menuBtn.classList.toggle("hidden", !inGame);
+    toggleBtn.disabled = !inGame;
+    resetBtn.disabled = !inGame;
+
+    if (!inGame) {
+      state.running = false;
+    }
+
+    syncHud();
+  }
+
+  function startGame() {
+    state.score = 0;
+    state.temperature = 0.5;
+    state.running = true;
+    state.lastFrameTime = 0;
+    setScreen("playing");
+  }
+
+  function selectLevel(levelNumber) {
+    state.level = levelNumber;
+    for (const btn of levelButtons) {
+      const isSelected = Number(btn.dataset.level) === levelNumber;
+      btn.classList.toggle("selected", isSelected);
+    }
+    syncHud();
+  }
 
   /**
    * Resize the canvas to match its CSS container with devicePixelRatio scaling.
@@ -86,12 +140,18 @@
   }
 
   /**
-   * Update simulation state.
+   * Update background animation and active gameplay state.
    */
   function update(dt) {
-    state.elapsedTime += dt;
-    // Gentle oscillating baseline reading to verify the animation loop is alive.
-    state.temperature = 0.5 + 0.35 * Math.sin(state.elapsedTime * 1.6);
+    // Keep the fjord background gently animated on menu screens too.
+    if (state.screen !== "playing" || state.running) {
+      state.elapsedTime += dt;
+    }
+
+    if (state.screen === "playing" && state.running) {
+      const levelSpeed = 1.4 + (state.level - 1) * 0.45;
+      state.temperature = 0.5 + 0.35 * Math.sin(state.elapsedTime * levelSpeed);
+    }
   }
 
   /**
@@ -144,18 +204,19 @@
     // Dark fjord water / reflection floor in the center corridor
     drawWaterReflection(width, height);
 
-    // Minimal bolometer gauge bar
-    drawBolometerGauge(width, height, state.temperature);
+    // Show the bolometer gauge only during active gameplay
+    if (state.screen === "playing") {
+      drawBolometerGauge(width, height, state.temperature);
 
-    // Center status banner when paused
-    if (!state.running) {
-      ctx.fillStyle = "rgba(4, 8, 18, 0.58)";
-      ctx.fillRect(0, 0, width, height);
-      ctx.fillStyle = "#e6f0f7";
-      ctx.font = `600 ${Math.max(18, Math.round(height * 0.055))}px system-ui, sans-serif`;
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      ctx.fillText("PAUSED", width / 2, height / 2);
+      if (!state.running) {
+        ctx.fillStyle = "rgba(4, 8, 18, 0.58)";
+        ctx.fillRect(0, 0, width, height);
+        ctx.fillStyle = "#e6f0f7";
+        ctx.font = `600 ${Math.max(18, Math.round(height * 0.055))}px system-ui, sans-serif`;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText("PAUSED", width / 2, height / 2);
+      }
     }
   }
 
@@ -184,7 +245,6 @@
     ctx.arc(cx, cy, height * 0.34, 0, Math.PI * 2);
     ctx.fill();
 
-    // Subtle cold orbital disc
     ctx.fillStyle = "rgba(210, 240, 255, 0.16)";
     ctx.beginPath();
     ctx.arc(cx, cy, Math.max(14, height * 0.045), 0, Math.PI * 2);
@@ -231,7 +291,6 @@
       ctx.save();
       ctx.translate(x, y);
 
-      // Soft underside ambient glow
       const glow = ctx.createRadialGradient(0, s * 0.2, 2, 0, s * 0.2, s * 1.15);
       glow.addColorStop(0, "rgba(78, 205, 196, 0.16)");
       glow.addColorStop(1, "rgba(78, 205, 196, 0)");
@@ -240,7 +299,6 @@
       ctx.arc(0, s * 0.2, s * 1.15, 0, Math.PI * 2);
       ctx.fill();
 
-      // Main crystalline shard body
       ctx.fillStyle = "#142c44";
       ctx.beginPath();
       ctx.moveTo(0, -s * 0.72);
@@ -251,7 +309,6 @@
       ctx.closePath();
       ctx.fill();
 
-      // Lit upper facet
       ctx.fillStyle = "rgba(130, 215, 238, 0.34)";
       ctx.beginPath();
       ctx.moveTo(0, -s * 0.72);
@@ -261,7 +318,6 @@
       ctx.closePath();
       ctx.fill();
 
-      // Crisp cyan rim edge
       ctx.strokeStyle = "rgba(120, 230, 230, 0.55)";
       ctx.lineWidth = 1.25;
       ctx.beginPath();
@@ -318,7 +374,6 @@
       ctx.closePath();
       ctx.fill();
 
-      // Futuristic icy rim light along the inner channel edge
       ctx.strokeStyle = "rgba(78, 205, 196, 0.55)";
       ctx.lineWidth = 2;
       ctx.beginPath();
@@ -330,7 +385,6 @@
       ctx.stroke();
     }
 
-    // Subtle vertical light guide beacons marking the playable corridor
     const pulse = 0.2 + 0.18 * Math.sin(state.elapsedTime * 2.4);
     ctx.strokeStyle = `rgba(78, 205, 196, ${pulse.toFixed(3)})`;
     ctx.lineWidth = 1;
@@ -353,7 +407,6 @@
     ctx.fillStyle = water;
     ctx.fillRect(width * 0.12, waterTop, width * 0.76, height - waterTop);
 
-    // Subtle shimmer lines along the fjord surface
     for (let layer = 0; layer < 3; layer += 1) {
       const yBase = waterTop + layer * 22;
       ctx.strokeStyle = `rgba(78, 205, 196, ${(0.28 - layer * 0.08).toFixed(2)})`;
@@ -411,7 +464,12 @@
   }
 
   function syncHud() {
-    statusEl.textContent = state.running ? "Running" : "Paused";
+    if (state.screen === "playing") {
+      statusEl.textContent = state.running ? "Running" : "Paused";
+    } else {
+      statusEl.textContent = "Menu";
+    }
+    levelEl.textContent = `Level: ${state.level}`;
     scoreEl.textContent = `Score: ${state.score}`;
     fpsEl.textContent = `FPS: ${state.fps}`;
     toggleBtn.textContent = state.running ? "Pause" : "Resume";
@@ -438,15 +496,13 @@
       syncHud();
     }
 
-    if (state.running) {
-      update(dt);
-    }
-
+    update(dt);
     render();
     state.rafId = window.requestAnimationFrame(loop);
   }
 
   function togglePause() {
+    if (state.screen !== "playing") return;
     state.running = !state.running;
     state.lastFrameTime = 0;
     syncHud();
@@ -454,14 +510,28 @@
 
   function resetGame() {
     const previousRafId = state.rafId;
+    const currentLevel = state.level;
     if (previousRafId !== null) {
       window.cancelAnimationFrame(previousRafId);
     }
-    state = createInitialState();
+    state = createInitialState(currentLevel);
     resizeCanvas();
-    syncHud();
+    startGame();
     render();
     state.rafId = window.requestAnimationFrame(loop);
+  }
+
+  // Menu button bindings
+  playBtn.addEventListener("click", startGame);
+  levelPlayBtn.addEventListener("click", startGame);
+  levelSelectBtn.addEventListener("click", () => setScreen("levels"));
+  howToPlayBtn.addEventListener("click", () => setScreen("how"));
+  levelBackBtn.addEventListener("click", () => setScreen("menu"));
+  howBackBtn.addEventListener("click", () => setScreen("menu"));
+  menuBtn.addEventListener("click", () => setScreen("menu"));
+
+  for (const btn of levelButtons) {
+    btn.addEventListener("click", () => selectLevel(Number(btn.dataset.level)));
   }
 
   window.addEventListener("resize", () => {
@@ -471,9 +541,9 @@
   toggleBtn.addEventListener("click", togglePause);
   resetBtn.addEventListener("click", resetGame);
 
-  // Initialize and start the game loop.
+  // Initialize on the Main Menu with the animated background running.
   resizeCanvas();
-  syncHud();
+  setScreen("menu");
   render();
   state.rafId = window.requestAnimationFrame(loop);
 })();
