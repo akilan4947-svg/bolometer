@@ -97,6 +97,7 @@
       bobOffset: 0,
       scanCooldown: 0,
       scanCooldownMax: 0.35,
+      beamActiveTimer: 0,
     };
   }
 
@@ -259,6 +260,7 @@
     });
 
     state.player.scanCooldown = state.player.scanCooldownMax;
+    state.player.beamActiveTimer = 0.28;
     state.score += 10;
     syncHud();
   }
@@ -324,6 +326,10 @@
         state.player.scanCooldown = Math.max(0, state.player.scanCooldown - dt);
       }
 
+      if (state.player.beamActiveTimer > 0) {
+        state.player.beamActiveTimer = Math.max(0, state.player.beamActiveTimer - dt);
+      }
+
       // Advance active bolometer scan pulses
       for (let i = state.scans.length - 1; i >= 0; i -= 1) {
         const scan = state.scans[i];
@@ -381,6 +387,12 @@
     drawFloatingIce(width, height);
     drawGlacierChannel(width, height);
     drawWaterReflection(width, height);
+    if (
+      state.status === GameState.PLAYING ||
+      state.status === GameState.PAUSED
+    ) {
+      drawDirectionalBeam(width, height);
+    }
     drawScanPulses();
     drawBolometerRig(width, height);
 
@@ -502,7 +514,7 @@
     }
   }
 
-  function drawGlacierChannel(width, height) {
+  function getGlacierChannelPolygons(width, height) {
     const channelLeft = [
       [0, height * 0.14],
       [width * 0.08, height * 0.26],
@@ -523,10 +535,221 @@
       [width, height],
     ];
 
-    for (const [points, isLeft] of [
+    return [
       [channelLeft, true],
       [channelRight, false],
-    ]) {
+    ];
+  }
+
+  function getFloatingIceCircles(width, height) {
+    const baseSize = Math.min(width, height) * 0.075;
+    return state.environment.iceFormations.map((ice) => {
+      const bob = Math.sin(state.elapsedTime * ice.speed + ice.phase) * 7;
+      return {
+        x: ice.nx * width,
+        y: ice.ny * height + bob,
+        r: baseSize * ice.scale * 0.66,
+      };
+    });
+  }
+
+  function raySegmentIntersect(ox, oy, dx, dy, x1, y1, x2, y2) {
+    const vx = x2 - x1;
+    const vy = y2 - y1;
+    const denom = dx * vy - dy * vx;
+    if (Math.abs(denom) < 1e-6) return null;
+
+    const qpx = x1 - ox;
+    const qpy = y1 - oy;
+    const t = (qpx * vy - qpy * vx) / denom;
+    const u = (qpx * dy - qpy * dx) / denom;
+
+    if (t >= 0 && u >= 0 && u <= 1) {
+      return t;
+    }
+    return null;
+  }
+
+  function rayCircleIntersect(ox, oy, dx, dy, cx, cy, r) {
+    const fx = ox - cx;
+    const fy = oy - cy;
+    const b = 2 * (fx * dx + fy * dy);
+    const c = fx * fx + fy * fy - r * r;
+    const disc = b * b - 4 * c;
+    if (disc < 0) return null;
+
+    const sqrtDisc = Math.sqrt(disc);
+    const t1 = (-b - sqrtDisc) / 2;
+    const t2 = (-b + sqrtDisc) / 2;
+    if (t1 >= 0) return t1;
+    if (t2 >= 0) return t2;
+    return null;
+  }
+
+  /**
+   * Cast the directional bolometer radiation beam with limited range
+   * and exact collision detection against glacier walls and floating ice.
+   */
+  function castBolometerBeam(width, height) {
+    const scale = Math.max(
+      0.65,
+      Math.min(1.25, Math.min(width / BASE_WIDTH, height / BASE_HEIGHT))
+    );
+    const pivotX = state.player.nx * width;
+    const pivotY = state.player.ny * height + state.player.bobOffset - 6 * scale;
+    const muzzleDist = 46 * scale;
+    const angle = state.player.angle;
+    const dx = Math.cos(angle);
+    const dy = Math.sin(angle);
+    const startX = pivotX + dx * muzzleDist;
+    const startY = pivotY + dy * muzzleDist;
+    const maxRange = Math.min(width, height) * 0.62;
+
+    let closest = maxRange;
+    let hit = false;
+    let hitType = null;
+
+    // Check solid glacier channel cliff edges
+    for (const [points] of getGlacierChannelPolygons(width, height)) {
+      for (let i = 0; i < points.length - 1; i += 1) {
+        const [x1, y1] = points[i];
+        const [x2, y2] = points[i + 1];
+        const t = raySegmentIntersect(startX, startY, dx, dy, x1, y1, x2, y2);
+        if (t !== null && t < closest) {
+          closest = t;
+          hit = true;
+          hitType = "glacier";
+        }
+      }
+    }
+
+    // Check floating ice formations
+    for (const circle of getFloatingIceCircles(width, height)) {
+      const t = rayCircleIntersect(
+        startX,
+        startY,
+        dx,
+        dy,
+        circle.x,
+        circle.y,
+        circle.r
+      );
+      if (t !== null && t < closest) {
+        closest = t;
+        hit = true;
+        hitType = "ice";
+      }
+    }
+
+    return {
+      startX,
+      startY,
+      endX: startX + dx * closest,
+      endY: startY + dy * closest,
+      angle,
+      distance: closest,
+      maxRange,
+      hit,
+      hitType,
+    };
+  }
+
+  /**
+   * Draw the directional bolometer radiation beam with layered glow and impact flare.
+   */
+  function drawDirectionalBeam(width, height) {
+    const beam = castBolometerBeam(width, height);
+    const boost = state.player.beamActiveTimer > 0
+      ? Math.min(1, state.player.beamActiveTimer / 0.28)
+      : 0;
+    const flicker = 0.88 + 0.12 * Math.sin(state.elapsedTime * 18);
+
+    ctx.save();
+    ctx.lineCap = "round";
+
+    // Outer radiant glow gradient along beam
+    const outerGrad = ctx.createLinearGradient(
+      beam.startX,
+      beam.startY,
+      beam.endX,
+      beam.endY
+    );
+    outerGrad.addColorStop(
+      0,
+      `rgba(78, 205, 196, ${((0.28 + boost * 0.28) * flicker).toFixed(3)})`
+    );
+    outerGrad.addColorStop(
+      0.85,
+      `rgba(78, 205, 196, ${((0.16 + boost * 0.2) * flicker).toFixed(3)})`
+    );
+    outerGrad.addColorStop(
+      1,
+      beam.hit
+        ? `rgba(142, 246, 239, ${((0.45 + boost * 0.35) * flicker).toFixed(3)})`
+        : "rgba(78, 205, 196, 0)"
+    );
+
+    ctx.strokeStyle = outerGrad;
+    ctx.lineWidth = 10 + boost * 10;
+    ctx.beginPath();
+    ctx.moveTo(beam.startX, beam.startY);
+    ctx.lineTo(beam.endX, beam.endY);
+    ctx.stroke();
+
+    // Inner bright core
+    const coreGrad = ctx.createLinearGradient(
+      beam.startX,
+      beam.startY,
+      beam.endX,
+      beam.endY
+    );
+    coreGrad.addColorStop(
+      0,
+      `rgba(180, 255, 250, ${((0.55 + boost * 0.4) * flicker).toFixed(3)})`
+    );
+    coreGrad.addColorStop(
+      0.9,
+      `rgba(142, 246, 239, ${((0.35 + boost * 0.35) * flicker).toFixed(3)})`
+    );
+    coreGrad.addColorStop(
+      1,
+      beam.hit
+        ? `rgba(220, 255, 255, ${((0.8 + boost * 0.2) * flicker).toFixed(3)})`
+        : "rgba(142, 246, 239, 0)"
+    );
+
+    ctx.strokeStyle = coreGrad;
+    ctx.lineWidth = 2.5 + boost * 2.5;
+    ctx.beginPath();
+    ctx.moveTo(beam.startX, beam.startY);
+    ctx.lineTo(beam.endX, beam.endY);
+    ctx.stroke();
+
+    // Impact flare where the beam stops on a solid obstacle
+    if (beam.hit) {
+      const flareRadius = 11 + boost * 11;
+      const flare = ctx.createRadialGradient(
+        beam.endX,
+        beam.endY,
+        1,
+        beam.endX,
+        beam.endY,
+        flareRadius
+      );
+      flare.addColorStop(0, "rgba(230, 255, 255, 0.95)");
+      flare.addColorStop(0.4, "rgba(110, 240, 230, 0.55)");
+      flare.addColorStop(1, "rgba(78, 205, 196, 0)");
+      ctx.fillStyle = flare;
+      ctx.beginPath();
+      ctx.arc(beam.endX, beam.endY, flareRadius, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.restore();
+  }
+
+  function drawGlacierChannel(width, height) {
+    for (const [points, isLeft] of getGlacierChannelPolygons(width, height)) {
       const cliffGrad = ctx.createLinearGradient(
         isLeft ? 0 : width,
         0,
