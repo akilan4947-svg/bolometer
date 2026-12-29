@@ -149,6 +149,14 @@
   }
 
   /**
+   * Determine room friction condition for the selected level.
+   * Levels 2 and 3 feature dense slush/ice channels with high friction.
+   */
+  function getRoomCondition(level) {
+    return level >= 2 ? "high_friction" : "normal";
+  }
+
+  /**
    * Central game state for Fjord Bolometer.
    */
   function createInitialState(selectedLevel = 1) {
@@ -156,6 +164,7 @@
       status: GameState.MENU,
       menuView: "main", // "main" | "levels" | "how"
       level: selectedLevel,
+      roomCondition: getRoomCondition(selectedLevel), // "normal" | "high_friction"
       elapsedTime: 0,
       levelTime: 0,
       score: 0,
@@ -196,6 +205,7 @@
 
     if (typeof options.level === "number") {
       state.level = Math.max(1, Math.min(TOTAL_LEVELS, options.level));
+      state.roomCondition = getRoomCondition(state.level);
       syncLevelSelectionUI();
     }
 
@@ -401,24 +411,31 @@
 
       // Compute playable left/right fjord corridor boundaries at the rig's depth
       const player = state.player;
+      const isHighFriction = state.roomCondition === "high_friction";
+      const frictionMultiplier = isHighFriction ? 2.4 : 1.0;
+      const speedMultiplier = isHighFriction ? 0.65 : 1.0;
+      const effectiveFriction = player.friction * frictionMultiplier;
+      const effectiveMaxSpeed = player.maxSpeed * speedMultiplier;
+      const effectiveAccel = player.accel * (isHighFriction ? 0.78 : 1.0);
+
       let moveX = 0;
       if (state.input.left) moveX -= 1;
       if (state.input.right) moveX += 1;
 
       if (moveX !== 0) {
-        player.vx += moveX * player.accel * dt;
+        player.vx += moveX * effectiveAccel * dt;
       } else {
-        // Exponential water friction for smooth deceleration
-        player.vx *= Math.exp(-player.friction * dt);
+        // Exponential water/slush friction for smooth deceleration
+        player.vx *= Math.exp(-effectiveFriction * dt);
         if (Math.abs(player.vx) < 0.001) player.vx = 0;
       }
 
-      // Clamp horizontal velocity
-      player.vx = Math.max(-player.maxSpeed, Math.min(player.maxSpeed, player.vx));
+      // Clamp horizontal velocity to effective room speed limit
+      player.vx = Math.max(-effectiveMaxSpeed, Math.min(effectiveMaxSpeed, player.vx));
       player.nx += player.vx * dt;
 
       // Vertical water drift damping (keeps platform gently anchored)
-      player.vy *= Math.exp(-player.friction * dt);
+      player.vy *= Math.exp(-effectiveFriction * dt);
       if (Math.abs(player.vy) < 0.001) player.vy = 0;
       player.ny += player.vy * dt;
 
@@ -472,10 +489,11 @@
         state.player.beamActiveTimer = Math.max(0, state.player.beamActiveTimer - dt);
       }
 
-      // Advance active bolometer scan pulses
+      // Advance active bolometer scan pulses (affected by high-friction medium)
+      const pulseDamping = state.roomCondition === "high_friction" ? 0.72 : 1.0;
       for (let i = state.scans.length - 1; i >= 0; i -= 1) {
         const scan = state.scans[i];
-        scan.distance += scan.speed * dt;
+        scan.distance += scan.speed * pulseDamping * dt;
         scan.alpha = Math.max(0, 1 - scan.distance / scan.maxDistance);
         if (scan.distance >= scan.maxDistance) {
           state.scans.splice(i, 1);
@@ -552,6 +570,7 @@
     ) {
       drawBolometerGauge(width, height, state.temperature);
       drawThermalMap(width, height);
+      drawEnvironmentIndicator();
     }
   }
 
@@ -1255,6 +1274,40 @@
     ctx.restore();
   }
 
+  /**
+   * Draw a clear top-left indicator showing current room friction condition.
+   */
+  function drawEnvironmentIndicator() {
+    const isHigh = state.roomCondition === "high_friction";
+    const label = isHigh ? "HIGH FRICTION • 2.4x DRAG" : "NORMAL FRICTION";
+    const x = 14;
+    const y = 14;
+
+    ctx.save();
+    ctx.font = "700 10px system-ui, sans-serif";
+    const textW = ctx.measureText(label).width;
+    const boxW = textW + 26;
+    const boxH = 24;
+
+    ctx.fillStyle = isHigh ? "rgba(56, 30, 18, 0.88)" : "rgba(8, 22, 36, 0.82)";
+    ctx.strokeStyle = isHigh ? "rgba(255, 165, 95, 0.78)" : "rgba(78, 205, 196, 0.45)";
+    ctx.lineWidth = 1.25;
+    ctx.fillRect(x, y, boxW, boxH);
+    ctx.strokeRect(x, y, boxW, boxH);
+
+    // Status dot
+    ctx.fillStyle = isHigh ? "#ffa45b" : "#4ecdc4";
+    ctx.beginPath();
+    ctx.arc(x + 11, y + boxH / 2, 3.2, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = isHigh ? "#ffe2c6" : "#cde3f0";
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    ctx.fillText(label, x + 20, y + boxH / 2 + 0.5);
+    ctx.restore();
+  }
+
   function formatStatusLabel(status) {
     switch (status) {
       case GameState.PLAYING:
@@ -1513,6 +1566,11 @@
         detectionState,
       })),
     transitionTo,
+    setRoomCondition: (condition) => {
+      if (condition === "normal" || condition === "high_friction") {
+        state.roomCondition = condition;
+      }
+    },
     completeCurrentLevel,
     triggerGameOver,
   });
