@@ -21,6 +21,9 @@
   const statusEl = document.getElementById("status-text");
   const levelEl = document.getElementById("level-text");
   const mappedEl = document.getElementById("mapped-text");
+  const remainingEl = document.getElementById("remaining-text");
+  const frictionEl = document.getElementById("friction-text");
+  const calvingEl = document.getElementById("calving-text");
   const scoreEl = document.getElementById("score-text");
   const fpsEl = document.getElementById("fps-text");
   const menuBtn = document.getElementById("menu-btn");
@@ -295,6 +298,7 @@
       temperature: 0.5, // Normalized bolometer reading (0.0 - 1.0)
       collisionWarningTimer: 0,
       calving: createCalvingState(selectedLevel),
+      scanFeedback: { text: "", tone: "neutral", timer: 0 },
       lastFrameTime: 0,
       fpsTimer: 0,
       frameCount: 0,
@@ -349,6 +353,7 @@
       state.icebergs = createIcebergObstacles(state.level);
       state.collisionWarningTimer = 0;
       state.calving = createCalvingState(state.level);
+      state.scanFeedback = { text: "", tone: "neutral", timer: 0 };
       state.mappedSourceIds = new Set();
       state.mappedRecords = [];
       state.input.left = false;
@@ -493,6 +498,26 @@
 
     if (!newlyDetected) {
       state.score += 10;
+      if (beam.hitType === "iceberg") {
+        state.scanFeedback = {
+          text: "BEAM BLOCKED BY ICEBERG",
+          tone: "warn",
+          timer: 1.3,
+        };
+      } else {
+        state.scanFeedback = {
+          text: "NO HEAT SIGNAL DETECTED",
+          tone: "neutral",
+          timer: 1.1,
+        };
+      }
+    } else {
+      const latest = state.mappedRecords[state.mappedRecords.length - 1];
+      state.scanFeedback = {
+        text: `MAPPED ${latest.id} (${Math.round(latest.heatIntensity * 100)}%)`,
+        tone: "hit",
+        timer: 1.6,
+      };
     }
 
     syncHud();
@@ -658,6 +683,10 @@
         state.collisionWarningTimer = Math.max(0, state.collisionWarningTimer - dt);
       }
 
+      if (state.scanFeedback.timer > 0) {
+        state.scanFeedback.timer = Math.max(0, state.scanFeedback.timer - dt);
+      }
+
       // Advance timed iceberg calving cycle
       state.calving.timer -= dt;
       if (state.calving.flashTimer > 0) {
@@ -780,6 +809,7 @@
       state.status === GameState.PAUSED
     ) {
       drawBolometerGauge(width, height, state.temperature);
+      drawScanFeedback(width, height);
       drawThermalMap(width, height);
       drawEnvironmentIndicator();
       drawCalvingIndicator();
@@ -1666,6 +1696,29 @@
     ctx.restore();
   }
 
+  /**
+   * Draw concise scanning feedback pill above the bolometer gauge.
+   */
+  function drawScanFeedback(width, height) {
+    if (state.scanFeedback.timer <= 0 || !state.scanFeedback.text) return;
+    const alpha = Math.min(1, state.scanFeedback.timer / 0.45);
+    const tone = state.scanFeedback.tone;
+    const color =
+      tone === "hit"
+        ? `rgba(255, 224, 150, ${alpha.toFixed(3)})`
+        : tone === "warn"
+        ? `rgba(255, 145, 105, ${alpha.toFixed(3)})`
+        : `rgba(175, 220, 240, ${alpha.toFixed(3)})`;
+
+    ctx.save();
+    ctx.font = "700 11px system-ui, sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "bottom";
+    ctx.fillStyle = color;
+    ctx.fillText(state.scanFeedback.text, width / 2, height * 0.8 - 24);
+    ctx.restore();
+  }
+
   function formatStatusLabel(status) {
     switch (status) {
       case GameState.PLAYING:
@@ -1684,9 +1737,23 @@
   }
 
   function syncHud() {
+    const total = state.heatSources.length;
+    const mapped = state.mappedRecords.length;
+    const remaining = Math.max(0, total - mapped);
+    const chamberLabel = state.currentChamber ? state.currentChamber.label : "CH-2";
+    const frictionShort =
+      state.roomCondition === "zero_friction"
+        ? "ZERO"
+        : state.roomCondition === "high_friction"
+        ? "HIGH"
+        : "NORM";
+
     statusEl.textContent = formatStatusLabel(state.status);
     levelEl.textContent = `Level: ${state.level}`;
-    mappedEl.textContent = `Mapped: ${state.mappedRecords.length}/${state.heatSources.length}`;
+    mappedEl.textContent = `Mapped: ${mapped}/${total}`;
+    remainingEl.textContent = `Left: ${remaining}`;
+    frictionEl.textContent = `${chamberLabel}: ${frictionShort}`;
+    calvingEl.textContent = `Calving: ${Math.max(0, state.calving.timer).toFixed(1)}s`;
     scoreEl.textContent = `Score: ${state.score}`;
     fpsEl.textContent = `FPS: ${state.fps}`;
     toggleBtn.textContent = state.status === GameState.PAUSED ? "Resume" : "Pause";
