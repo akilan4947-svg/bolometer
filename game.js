@@ -20,6 +20,7 @@
 
   const statusEl = document.getElementById("status-text");
   const levelEl = document.getElementById("level-text");
+  const mappedEl = document.getElementById("mapped-text");
   const scoreEl = document.getElementById("score-text");
   const fpsEl = document.getElementById("fps-text");
   const menuBtn = document.getElementById("menu-btn");
@@ -163,6 +164,8 @@
       player: createPlayerRig(),
       scans: [], // Active bolometer scan pulses
       heatSources: createHeatSources(selectedLevel),
+      mappedSourceIds: new Set(), // Tracks already mapped IDs to prevent double-counting
+      mappedRecords: [], // Ordered list of discovered thermal sources
       viewport: {
         width: BASE_WIDTH,
         height: BASE_HEIGHT,
@@ -199,6 +202,8 @@
       state.player = createPlayerRig();
       state.scans = [];
       state.heatSources = createHeatSources(state.level);
+      state.mappedSourceIds = new Set();
+      state.mappedRecords = [];
       state.input.left = false;
       state.input.right = false;
     }
@@ -311,7 +316,8 @@
     let newlyDetected = false;
 
     for (const source of state.heatSources) {
-      if (source.detected) continue;
+      // Skip already detected or mapped sources so they are never counted twice
+      if (source.detected || state.mappedSourceIds.has(source.id)) continue;
       const sx = source.nx * width;
       const sy = source.ny * height;
       const sr = source.radius * minDim;
@@ -321,6 +327,17 @@
         source.detected = true;
         source.detectionState = "detected";
         source.revealPulse = 1;
+
+        // Record into thermal mapping system exactly once
+        state.mappedSourceIds.add(source.id);
+        state.mappedRecords.push({
+          id: source.id,
+          nx: source.nx,
+          ny: source.ny,
+          heatIntensity: source.heatIntensity,
+          discoveredAt: state.levelTime,
+        });
+
         state.score += Math.round(100 * source.heatIntensity);
         state.temperature = Math.min(1, Math.max(0.2, source.heatIntensity));
         newlyDetected = true;
@@ -478,6 +495,7 @@
       state.status === GameState.PAUSED
     ) {
       drawBolometerGauge(width, height, state.temperature);
+      drawThermalMap(width, height);
     }
   }
 
@@ -1102,6 +1120,85 @@
     );
   }
 
+  /**
+   * Draw a compact thermal mapping mini-interface recording every discovered heat source.
+   */
+  function drawThermalMap(width, height) {
+    const mapW = Math.min(148, Math.max(112, Math.round(width * 0.16)));
+    const mapH = Math.round(mapW * 0.68);
+    const pad = 14;
+    const x = width - mapW - pad;
+    const y = pad;
+
+    ctx.save();
+
+    // Panel backdrop
+    ctx.fillStyle = "rgba(8, 19, 32, 0.86)";
+    ctx.strokeStyle = "rgba(78, 205, 196, 0.58)";
+    ctx.lineWidth = 1.25;
+    ctx.fillRect(x, y, mapW, mapH);
+    ctx.strokeRect(x, y, mapW, mapH);
+
+    // Subtle inner fjord channel silhouette
+    ctx.fillStyle = "rgba(18, 48, 68, 0.55)";
+    ctx.beginPath();
+    ctx.moveTo(x + mapW * 0.18, y + mapH * 0.16);
+    ctx.lineTo(x + mapW * 0.82, y + mapH * 0.16);
+    ctx.lineTo(x + mapW * 0.72, y + mapH * 0.92);
+    ctx.lineTo(x + mapW * 0.28, y + mapH * 0.92);
+    ctx.closePath();
+    ctx.fill();
+
+    // Subtle grid lines
+    ctx.strokeStyle = "rgba(78, 205, 196, 0.14)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(x + mapW * 0.5, y + 18);
+    ctx.lineTo(x + mapW * 0.5, y + mapH - 4);
+    ctx.moveTo(x + 6, y + mapH * 0.55);
+    ctx.lineTo(x + mapW - 6, y + mapH * 0.55);
+    ctx.stroke();
+
+    // Header label and counter
+    const total = state.heatSources.length;
+    const mapped = state.mappedRecords.length;
+    ctx.fillStyle = "#cde3f0";
+    ctx.font = "600 9px system-ui, sans-serif";
+    ctx.textAlign = "left";
+    ctx.textBaseline = "top";
+    ctx.fillText("THERMAL MAP", x + 7, y + 5);
+    ctx.textAlign = "right";
+    ctx.fillStyle = "#4ecdc4";
+    ctx.fillText(`${mapped}/${total}`, x + mapW - 7, y + 5);
+
+    // Player rig position marker
+    const px = x + state.player.nx * mapW;
+    const py = y + 14 + state.player.ny * (mapH - 18);
+    ctx.fillStyle = "#4ecdc4";
+    ctx.beginPath();
+    ctx.arc(px, py, 3, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Plot every discovered/mapped heat source
+    for (const record of state.mappedRecords) {
+      const mx = x + record.nx * mapW;
+      const my = y + 14 + record.ny * (mapH - 18);
+      const dotR = 2.8 + record.heatIntensity * 2;
+
+      ctx.fillStyle = `rgba(255, 160, 90, ${(0.35 + record.heatIntensity * 0.35).toFixed(2)})`;
+      ctx.beginPath();
+      ctx.arc(mx, my, dotR + 2.5, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = record.heatIntensity >= 0.8 ? "#ffcf70" : "#ff8559";
+      ctx.beginPath();
+      ctx.arc(mx, my, dotR, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.restore();
+  }
+
   function formatStatusLabel(status) {
     switch (status) {
       case GameState.PLAYING:
@@ -1122,6 +1219,7 @@
   function syncHud() {
     statusEl.textContent = formatStatusLabel(state.status);
     levelEl.textContent = `Level: ${state.level}`;
+    mappedEl.textContent = `Mapped: ${state.mappedRecords.length}/${state.heatSources.length}`;
     scoreEl.textContent = `Score: ${state.score}`;
     fpsEl.textContent = `FPS: ${state.fps}`;
     toggleBtn.textContent = state.status === GameState.PAUSED ? "Resume" : "Pause";
