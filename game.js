@@ -149,13 +149,38 @@
   }
 
   /**
-   * Determine room friction condition for the selected level.
-   * Level 1: normal, Level 2: high_friction, Level 3: zero_friction.
+   * Divide the fjord channel into 3 separate chambers with alternating
+   * high-friction and zero-friction conditions.
+   */
+  function getChambers(level = 1) {
+    const startWithZero = level % 2 === 0;
+    const cond = (idx) => {
+      const isZero = startWithZero ? idx % 2 === 0 : idx % 2 === 1;
+      return isZero ? "zero_friction" : "high_friction";
+    };
+
+    return [
+      { id: 1, label: "CH-1", minX: 0.0, maxX: 0.39, condition: cond(0) },
+      { id: 2, label: "CH-2", minX: 0.39, maxX: 0.61, condition: cond(1) },
+      { id: 3, label: "CH-3", minX: 0.61, maxX: 1.0, condition: cond(2) },
+    ];
+  }
+
+  function getChamberAtX(nx, level = state.level) {
+    const chambers = getChambers(level);
+    for (const chamber of chambers) {
+      if (nx >= chamber.minX && nx < chamber.maxX) {
+        return chamber;
+      }
+    }
+    return chambers[chambers.length - 1];
+  }
+
+  /**
+   * Determine initial room friction condition at the player's starting chamber.
    */
   function getRoomCondition(level) {
-    if (level === 2) return "high_friction";
-    if (level >= 3) return "zero_friction";
-    return "normal";
+    return getChamberAtX(0.5, level).condition;
   }
 
   /**
@@ -411,8 +436,12 @@
       const levelSpeed = 1.4 + (state.level - 1) * 0.45;
       state.temperature = 0.5 + 0.35 * Math.sin(state.levelTime * levelSpeed);
 
-      // Compute playable left/right fjord corridor boundaries at the rig's depth
+      // Detect which alternating chamber the glacier-floe is currently inside
       const player = state.player;
+      const activeChamber = getChamberAtX(player.nx, state.level);
+      state.currentChamber = activeChamber;
+      state.roomCondition = activeChamber.condition;
+
       const isHighFriction = state.roomCondition === "high_friction";
       const isZeroFriction = state.roomCondition === "zero_friction";
       const frictionMultiplier = isZeroFriction ? 0 : isHighFriction ? 2.4 : 1.0;
@@ -497,15 +526,17 @@
         state.player.beamActiveTimer = Math.max(0, state.player.beamActiveTimer - dt);
       }
 
-      // Advance active bolometer scan pulses (affected by room friction medium)
-      const pulseDamping =
-        state.roomCondition === "zero_friction"
-          ? 1.15
-          : state.roomCondition === "high_friction"
-          ? 0.72
-          : 1.0;
+      // Advance active bolometer scan pulses using the friction of their current chamber
       for (let i = state.scans.length - 1; i >= 0; i -= 1) {
         const scan = state.scans[i];
+        const pulseX = (scan.x + Math.cos(scan.angle) * scan.distance) / Math.max(1, state.viewport.width);
+        const pulseChamber = getChamberAtX(pulseX, state.level);
+        const pulseDamping =
+          pulseChamber.condition === "zero_friction"
+            ? 1.15
+            : pulseChamber.condition === "high_friction"
+            ? 0.72
+            : 1.0;
         scan.distance += scan.speed * pulseDamping * dt;
         scan.alpha = Math.max(0, 1 - scan.distance / scan.maxDistance);
         if (scan.distance >= scan.maxDistance) {
@@ -571,6 +602,7 @@
       state.status === GameState.PLAYING ||
       state.status === GameState.PAUSED
     ) {
+      drawChamberDividers(width, height);
       drawHeatSources(width, height);
       drawDirectionalBeam(width, height);
     }
@@ -1288,16 +1320,66 @@
   }
 
   /**
-   * Draw a clear top-left indicator showing current room friction condition.
+   * Draw subtle chamber boundaries and labels showing alternating friction zones.
+   */
+  function drawChamberDividers(width, height) {
+    const chambers = getChambers(state.level);
+    const waterTop = height * 0.62;
+
+    ctx.save();
+    for (const chamber of chambers) {
+      const xStart = Math.max(chamber.minX, 0.16) * width;
+      const xEnd = Math.min(chamber.maxX, 0.84) * width;
+      const isZero = chamber.condition === "zero_friction";
+
+      // Soft floor tint distinguishing high-friction vs zero-friction zones
+      ctx.fillStyle = isZero
+        ? "rgba(130, 210, 255, 0.05)"
+        : "rgba(255, 164, 91, 0.04)";
+      ctx.fillRect(xStart, waterTop, xEnd - xStart, height - waterTop);
+
+      // Chamber divider line on internal boundaries
+      if (chamber.id > 1) {
+        const divX = chamber.minX * width;
+        ctx.strokeStyle = "rgba(142, 246, 239, 0.28)";
+        ctx.lineWidth = 1;
+        ctx.setLineDash([4, 6]);
+        ctx.beginPath();
+        ctx.moveTo(divX, waterTop);
+        ctx.lineTo(divX, height);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+
+      // Small floor label
+      const midX = (xStart + xEnd) / 2;
+      ctx.fillStyle = isZero
+        ? "rgba(165, 226, 255, 0.65)"
+        : "rgba(255, 190, 130, 0.65)";
+      ctx.font = "600 9px system-ui, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "bottom";
+      ctx.fillText(
+        `${chamber.label}: ${isZero ? "ZERO FRICTION" : "HIGH FRICTION"}`,
+        midX,
+        height - 10
+      );
+    }
+    ctx.restore();
+  }
+
+  /**
+   * Draw a clear top-left indicator showing current chamber and friction condition.
    */
   function drawEnvironmentIndicator() {
+    const chamberLabel = state.currentChamber ? state.currentChamber.label : "CH-2";
     const isHigh = state.roomCondition === "high_friction";
     const isZero = state.roomCondition === "zero_friction";
     const label = isZero
-      ? "ZERO FRICTION • MOMENTUM"
+      ? `${chamberLabel} • ZERO FRICTION`
       : isHigh
-      ? "HIGH FRICTION • 2.4x DRAG"
-      : "NORMAL FRICTION";
+      ? `${chamberLabel} • HIGH FRICTION`
+      : `${chamberLabel} • NORMAL`;
     const x = 14;
     const y = 14;
 
