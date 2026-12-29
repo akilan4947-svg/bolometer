@@ -83,6 +83,22 @@
   }
 
   /**
+   * Create the player-controlled glacier-floe bolometer rig state.
+   */
+  function createPlayerRig() {
+    return {
+      nx: 0.5, // Normalized horizontal position inside the fjord channel
+      ny: 0.72, // Normalized vertical anchor on the fjord surface
+      angle: -Math.PI / 2, // Straight up into the glacier channel
+      targetAngle: -Math.PI / 2,
+      minAngle: -Math.PI + 0.22,
+      maxAngle: -0.22,
+      turnSpeed: 2.6, // rad/s for keyboard aiming
+      bobOffset: 0,
+    };
+  }
+
+  /**
    * Central game state for Fjord Bolometer.
    */
   function createInitialState(selectedLevel = 1) {
@@ -98,6 +114,11 @@
       fpsTimer: 0,
       frameCount: 0,
       fps: 0,
+      input: {
+        left: false,
+        right: false,
+      },
+      player: createPlayerRig(),
       viewport: {
         width: BASE_WIDTH,
         height: BASE_HEIGHT,
@@ -131,6 +152,9 @@
     if (options.resetLevel) {
       state.levelTime = 0;
       state.temperature = 0.5;
+      state.player = createPlayerRig();
+      state.input.left = false;
+      state.input.right = false;
     }
 
     if (options.resetScore) {
@@ -249,7 +273,26 @@
       state.levelTime += dt;
       const levelSpeed = 1.4 + (state.level - 1) * 0.45;
       state.temperature = 0.5 + 0.35 * Math.sin(state.levelTime * levelSpeed);
+
+      // Keyboard aiming (ArrowLeft/A, ArrowRight/D)
+      if (state.input.left) {
+        state.player.targetAngle -= state.player.turnSpeed * dt;
+      }
+      if (state.input.right) {
+        state.player.targetAngle += state.player.turnSpeed * dt;
+      }
+      state.player.targetAngle = Math.max(
+        state.player.minAngle,
+        Math.min(state.player.maxAngle, state.player.targetAngle)
+      );
+
+      // Smoothly interpolate barrel angle toward targetAngle
+      const blend = Math.min(1, dt * 14);
+      state.player.angle += (state.player.targetAngle - state.player.angle) * blend;
     }
+
+    // Gentle floating motion on the fjord surface
+    state.player.bobOffset = Math.sin(state.elapsedTime * 2.1) * 3.5;
   }
 
   /**
@@ -294,6 +337,7 @@
     drawFloatingIce(width, height);
     drawGlacierChannel(width, height);
     drawWaterReflection(width, height);
+    drawBolometerRig(width, height);
 
     if (
       state.status === GameState.PLAYING ||
@@ -507,6 +551,144 @@
     }
   }
 
+  /**
+   * Draw the player-controlled glacier-floe bolometer rig inside the fjord channel.
+   */
+  function drawBolometerRig(width, height) {
+    const x = state.player.nx * width;
+    const y = state.player.ny * height + state.player.bobOffset;
+    const scale = Math.min(width / BASE_WIDTH, height / BASE_HEIGHT);
+    const s = Math.max(0.65, Math.min(1.25, scale));
+
+    ctx.save();
+    ctx.translate(x, y);
+
+    // Underside water reflection glow
+    const waterGlow = ctx.createRadialGradient(0, 12 * s, 4, 0, 12 * s, 68 * s);
+    waterGlow.addColorStop(0, "rgba(78, 205, 196, 0.28)");
+    waterGlow.addColorStop(1, "rgba(78, 205, 196, 0)");
+    ctx.fillStyle = waterGlow;
+    ctx.beginPath();
+    ctx.ellipse(0, 12 * s, 68 * s, 20 * s, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Floating crystalline glacier-floe platform
+    ctx.fillStyle = "#10283d";
+    ctx.strokeStyle = "rgba(120, 230, 230, 0.72)";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(-48 * s, 4 * s);
+    ctx.lineTo(-32 * s, -10 * s);
+    ctx.lineTo(30 * s, -11 * s);
+    ctx.lineTo(50 * s, 2 * s);
+    ctx.lineTo(34 * s, 18 * s);
+    ctx.lineTo(-34 * s, 19 * s);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Top ice deck facet
+    ctx.fillStyle = "rgba(130, 215, 238, 0.22)";
+    ctx.beginPath();
+    ctx.moveTo(-36 * s, 2 * s);
+    ctx.lineTo(-24 * s, -7 * s);
+    ctx.lineTo(24 * s, -7 * s);
+    ctx.lineTo(38 * s, 2 * s);
+    ctx.lineTo(22 * s, 10 * s);
+    ctx.lineTo(-24 * s, 10 * s);
+    ctx.closePath();
+    ctx.fill();
+
+    // Pivot position for turret barrel and radiant sensor
+    const pivotY = -6 * s;
+    const angle = state.player.angle;
+    const showAimLine =
+      state.status === GameState.PLAYING || state.status === GameState.PAUSED;
+
+    // Visible aiming direction line & reticle
+    if (showAimLine) {
+      const aimLength = Math.min(width, height) * 0.34;
+      const tipX = Math.cos(angle) * (46 * s);
+      const tipY = pivotY + Math.sin(angle) * (46 * s);
+      const endX = Math.cos(angle) * aimLength;
+      const endY = pivotY + Math.sin(angle) * aimLength;
+
+      ctx.save();
+      ctx.strokeStyle = "rgba(110, 240, 230, 0.5)";
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([6, 8]);
+      ctx.beginPath();
+      ctx.moveTo(tipX, tipY);
+      ctx.lineTo(endX, endY);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Aim reticle at end of trajectory line
+      ctx.strokeStyle = "rgba(110, 240, 230, 0.78)";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(endX, endY, 7 * s, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Rotating bolometer barrel
+    ctx.save();
+    ctx.translate(0, pivotY);
+    ctx.rotate(angle);
+
+    // Barrel chassis
+    ctx.fillStyle = "#193a54";
+    ctx.strokeStyle = "#4ecdc4";
+    ctx.lineWidth = 1.5;
+    ctx.fillRect(4 * s, -7 * s, 40 * s, 14 * s);
+    ctx.strokeRect(4 * s, -7 * s, 40 * s, 14 * s);
+
+    // Glowing cooling coils along barrel
+    ctx.fillStyle = "rgba(120, 240, 235, 0.78)";
+    ctx.fillRect(14 * s, -4 * s, 5 * s, 8 * s);
+    ctx.fillRect(24 * s, -4 * s, 5 * s, 8 * s);
+
+    // Emitter muzzle ring
+    ctx.fillStyle = "#9be7ff";
+    ctx.fillRect(42 * s, -9 * s, 5 * s, 18 * s);
+    ctx.restore();
+
+    // Futuristic radiant sensor dome
+    const sensorPulse = 0.45 + 0.55 * state.temperature;
+    const sensorGlow = ctx.createRadialGradient(
+      0,
+      pivotY,
+      2,
+      0,
+      pivotY,
+      24 * s
+    );
+    sensorGlow.addColorStop(0, `rgba(140, 250, 240, ${(0.55 * sensorPulse).toFixed(2)})`);
+    sensorGlow.addColorStop(1, "rgba(78, 205, 196, 0)");
+    ctx.fillStyle = sensorGlow;
+    ctx.beginPath();
+    ctx.arc(0, pivotY, 24 * s, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Armored sensor housing
+    ctx.fillStyle = "#0e2235";
+    ctx.strokeStyle = "#6de0d8";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(0, pivotY, 15 * s, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Radiant inner core
+    ctx.fillStyle = "#8ef6ef";
+    ctx.beginPath();
+    ctx.arc(0, pivotY, 6 * s, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.restore();
+  }
+
   function drawMountainLayer(width, height, baseY, color, points) {
     ctx.fillStyle = color;
     ctx.beginPath();
@@ -655,12 +837,54 @@
     });
   }
 
+  function updateAimFromPointer(clientX, clientY) {
+    if (state.status !== GameState.PLAYING) return;
+    const rect = canvas.getBoundingClientRect();
+    const pointerX = clientX - rect.left;
+    const pointerY = clientY - rect.top;
+    const rigX = state.player.nx * state.viewport.width;
+    const rigY = state.player.ny * state.viewport.height + state.player.bobOffset - 6;
+
+    const dx = pointerX - rigX;
+    const dy = pointerY - rigY;
+    if (dx === 0 && dy === 0) return;
+
+    const rawAngle = Math.atan2(dy, dx);
+    state.player.targetAngle = Math.max(
+      state.player.minAngle,
+      Math.min(state.player.maxAngle, rawAngle)
+    );
+  }
+
+  canvas.addEventListener("pointermove", (event) => {
+    updateAimFromPointer(event.clientX, event.clientY);
+  });
+
+  canvas.addEventListener("pointerdown", (event) => {
+    updateAimFromPointer(event.clientX, event.clientY);
+  });
+
   window.addEventListener("keydown", (event) => {
     if (event.key === "Escape" || event.key === "p" || event.key === "P") {
       if (state.status === GameState.PLAYING || state.status === GameState.PAUSED) {
         event.preventDefault();
         togglePause();
       }
+      return;
+    }
+
+    if (event.key === "ArrowLeft" || event.key === "a" || event.key === "A") {
+      state.input.left = true;
+    } else if (event.key === "ArrowRight" || event.key === "d" || event.key === "D") {
+      state.input.right = true;
+    }
+  });
+
+  window.addEventListener("keyup", (event) => {
+    if (event.key === "ArrowLeft" || event.key === "a" || event.key === "A") {
+      state.input.left = false;
+    } else if (event.key === "ArrowRight" || event.key === "d" || event.key === "D") {
+      state.input.right = false;
     }
   });
 
