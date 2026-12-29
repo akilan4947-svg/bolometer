@@ -150,10 +150,12 @@
 
   /**
    * Determine room friction condition for the selected level.
-   * Levels 2 and 3 feature dense slush/ice channels with high friction.
+   * Level 1: normal, Level 2: high_friction, Level 3: zero_friction.
    */
   function getRoomCondition(level) {
-    return level >= 2 ? "high_friction" : "normal";
+    if (level === 2) return "high_friction";
+    if (level >= 3) return "zero_friction";
+    return "normal";
   }
 
   /**
@@ -412,11 +414,13 @@
       // Compute playable left/right fjord corridor boundaries at the rig's depth
       const player = state.player;
       const isHighFriction = state.roomCondition === "high_friction";
-      const frictionMultiplier = isHighFriction ? 2.4 : 1.0;
-      const speedMultiplier = isHighFriction ? 0.65 : 1.0;
+      const isZeroFriction = state.roomCondition === "zero_friction";
+      const frictionMultiplier = isZeroFriction ? 0 : isHighFriction ? 2.4 : 1.0;
+      const speedMultiplier = isZeroFriction ? 1.15 : isHighFriction ? 0.65 : 1.0;
       const effectiveFriction = player.friction * frictionMultiplier;
       const effectiveMaxSpeed = player.maxSpeed * speedMultiplier;
-      const effectiveAccel = player.accel * (isHighFriction ? 0.78 : 1.0);
+      const effectiveAccel =
+        player.accel * (isZeroFriction ? 0.9 : isHighFriction ? 0.78 : 1.0);
 
       let moveX = 0;
       if (state.input.left) moveX -= 1;
@@ -424,19 +428,22 @@
 
       if (moveX !== 0) {
         player.vx += moveX * effectiveAccel * dt;
-      } else {
+      } else if (!isZeroFriction) {
         // Exponential water/slush friction for smooth deceleration
         player.vx *= Math.exp(-effectiveFriction * dt);
         if (Math.abs(player.vx) < 0.001) player.vx = 0;
       }
+      // In zero_friction, velocity is preserved when input stops.
 
-      // Clamp horizontal velocity to effective room speed limit
+      // Clamp horizontal velocity to prevent uncontrolled acceleration
       player.vx = Math.max(-effectiveMaxSpeed, Math.min(effectiveMaxSpeed, player.vx));
       player.nx += player.vx * dt;
 
-      // Vertical water drift damping (keeps platform gently anchored)
-      player.vy *= Math.exp(-effectiveFriction * dt);
-      if (Math.abs(player.vy) < 0.001) player.vy = 0;
+      // Vertical water drift damping (preserve momentum in zero_friction)
+      if (!isZeroFriction) {
+        player.vy *= Math.exp(-effectiveFriction * dt);
+        if (Math.abs(player.vy) < 0.001) player.vy = 0;
+      }
       player.ny += player.vy * dt;
 
       // Sloped glacier-channel collision bounds at player.ny
@@ -457,12 +464,13 @@
       const minX = leftWall + player.halfWidthNorm;
       const maxX = rightWall - player.halfWidthNorm;
 
+      const wallBounce = isZeroFriction ? 0.55 : 0.22;
       if (player.nx < minX) {
         player.nx = minX;
-        player.vx = Math.abs(player.vx) * 0.22;
+        player.vx = Math.abs(player.vx) * wallBounce;
       } else if (player.nx > maxX) {
         player.nx = maxX;
-        player.vx = -Math.abs(player.vx) * 0.22;
+        player.vx = -Math.abs(player.vx) * wallBounce;
       }
 
       // Keyboard aiming tilt
@@ -489,8 +497,13 @@
         state.player.beamActiveTimer = Math.max(0, state.player.beamActiveTimer - dt);
       }
 
-      // Advance active bolometer scan pulses (affected by high-friction medium)
-      const pulseDamping = state.roomCondition === "high_friction" ? 0.72 : 1.0;
+      // Advance active bolometer scan pulses (affected by room friction medium)
+      const pulseDamping =
+        state.roomCondition === "zero_friction"
+          ? 1.15
+          : state.roomCondition === "high_friction"
+          ? 0.72
+          : 1.0;
       for (let i = state.scans.length - 1; i >= 0; i -= 1) {
         const scan = state.scans[i];
         scan.distance += scan.speed * pulseDamping * dt;
@@ -1279,7 +1292,12 @@
    */
   function drawEnvironmentIndicator() {
     const isHigh = state.roomCondition === "high_friction";
-    const label = isHigh ? "HIGH FRICTION • 2.4x DRAG" : "NORMAL FRICTION";
+    const isZero = state.roomCondition === "zero_friction";
+    const label = isZero
+      ? "ZERO FRICTION • MOMENTUM"
+      : isHigh
+      ? "HIGH FRICTION • 2.4x DRAG"
+      : "NORMAL FRICTION";
     const x = 14;
     const y = 14;
 
@@ -1289,19 +1307,27 @@
     const boxW = textW + 26;
     const boxH = 24;
 
-    ctx.fillStyle = isHigh ? "rgba(56, 30, 18, 0.88)" : "rgba(8, 22, 36, 0.82)";
-    ctx.strokeStyle = isHigh ? "rgba(255, 165, 95, 0.78)" : "rgba(78, 205, 196, 0.45)";
+    ctx.fillStyle = isZero
+      ? "rgba(18, 36, 68, 0.88)"
+      : isHigh
+      ? "rgba(56, 30, 18, 0.88)"
+      : "rgba(8, 22, 36, 0.82)";
+    ctx.strokeStyle = isZero
+      ? "rgba(130, 210, 255, 0.85)"
+      : isHigh
+      ? "rgba(255, 165, 95, 0.78)"
+      : "rgba(78, 205, 196, 0.45)";
     ctx.lineWidth = 1.25;
     ctx.fillRect(x, y, boxW, boxH);
     ctx.strokeRect(x, y, boxW, boxH);
 
     // Status dot
-    ctx.fillStyle = isHigh ? "#ffa45b" : "#4ecdc4";
+    ctx.fillStyle = isZero ? "#8fd3ff" : isHigh ? "#ffa45b" : "#4ecdc4";
     ctx.beginPath();
     ctx.arc(x + 11, y + boxH / 2, 3.2, 0, Math.PI * 2);
     ctx.fill();
 
-    ctx.fillStyle = isHigh ? "#ffe2c6" : "#cde3f0";
+    ctx.fillStyle = isZero ? "#e0f4ff" : isHigh ? "#ffe2c6" : "#cde3f0";
     ctx.textAlign = "left";
     ctx.textBaseline = "middle";
     ctx.fillText(label, x + 20, y + boxH / 2 + 0.5);
@@ -1567,7 +1593,11 @@
       })),
     transitionTo,
     setRoomCondition: (condition) => {
-      if (condition === "normal" || condition === "high_friction") {
+      if (
+        condition === "normal" ||
+        condition === "high_friction" ||
+        condition === "zero_friction"
+      ) {
         state.roomCondition = condition;
       }
     },
