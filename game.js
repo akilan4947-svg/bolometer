@@ -90,6 +90,13 @@
     return {
       nx: 0.5, // Normalized horizontal position inside the fjord channel
       ny: 0.72, // Normalized vertical anchor on the fjord surface
+      vx: 0, // Horizontal velocity (normalized units/s)
+      vy: 0, // Vertical velocity (normalized units/s)
+      accel: 1.45, // Acceleration on glacier-floe thrusters
+      friction: 4.8, // Water drag / damping factor
+      maxSpeed: 0.42, // Maximum drift speed (normalized units/s)
+      halfWidthNorm: 0.052, // Platform collision half-width
+      halfHeightNorm: 0.032, // Platform collision half-height
       angle: -Math.PI / 2, // Straight up into the glacier channel
       targetAngle: -Math.PI / 2,
       minAngle: -Math.PI + 0.22,
@@ -392,21 +399,70 @@
       const levelSpeed = 1.4 + (state.level - 1) * 0.45;
       state.temperature = 0.5 + 0.35 * Math.sin(state.levelTime * levelSpeed);
 
-      // Keyboard aiming (ArrowLeft/A, ArrowRight/D)
+      // Compute playable left/right fjord corridor boundaries at the rig's depth
+      const player = state.player;
+      let moveX = 0;
+      if (state.input.left) moveX -= 1;
+      if (state.input.right) moveX += 1;
+
+      if (moveX !== 0) {
+        player.vx += moveX * player.accel * dt;
+      } else {
+        // Exponential water friction for smooth deceleration
+        player.vx *= Math.exp(-player.friction * dt);
+        if (Math.abs(player.vx) < 0.001) player.vx = 0;
+      }
+
+      // Clamp horizontal velocity
+      player.vx = Math.max(-player.maxSpeed, Math.min(player.maxSpeed, player.vx));
+      player.nx += player.vx * dt;
+
+      // Vertical water drift damping (keeps platform gently anchored)
+      player.vy *= Math.exp(-player.friction * dt);
+      if (Math.abs(player.vy) < 0.001) player.vy = 0;
+      player.ny += player.vy * dt;
+
+      // Sloped glacier-channel collision bounds at player.ny
+      const minY = 0.66;
+      const maxY = 0.76;
+      if (player.ny < minY) {
+        player.ny = minY;
+        player.vy = Math.abs(player.vy) * 0.2;
+      } else if (player.ny > maxY) {
+        player.ny = maxY;
+        player.vy = -Math.abs(player.vy) * 0.2;
+      }
+
+      // Match the inner glacier channel cliff slope from y=0.62 (x=0.24..0.76) to y=1.0 (x=0.12..0.88)
+      const wallSlope = Math.min(1, Math.max(0, (player.ny - 0.62) / 0.38));
+      const leftWall = 0.24 - wallSlope * 0.08;
+      const rightWall = 0.76 + wallSlope * 0.08;
+      const minX = leftWall + player.halfWidthNorm;
+      const maxX = rightWall - player.halfWidthNorm;
+
+      if (player.nx < minX) {
+        player.nx = minX;
+        player.vx = Math.abs(player.vx) * 0.22;
+      } else if (player.nx > maxX) {
+        player.nx = maxX;
+        player.vx = -Math.abs(player.vx) * 0.22;
+      }
+
+      // Keyboard aiming tilt
       if (state.input.left) {
-        state.player.targetAngle -= state.player.turnSpeed * dt;
+        player.targetAngle -= player.turnSpeed * 0.55 * dt;
       }
       if (state.input.right) {
-        state.player.targetAngle += state.player.turnSpeed * dt;
+        player.targetAngle += player.turnSpeed * 0.55 * dt;
       }
-      state.player.targetAngle = Math.max(
-        state.player.minAngle,
-        Math.min(state.player.maxAngle, state.player.targetAngle)
+      player.targetAngle = Math.max(
+        player.minAngle,
+        Math.min(player.maxAngle, player.targetAngle)
       );
 
       // Smoothly interpolate barrel angle toward targetAngle
       const blend = Math.min(1, dt * 14);
-      state.player.angle += (state.player.targetAngle - state.player.angle) * blend;
+      player.angle += (player.targetAngle - player.angle) * blend;
 
       if (state.player.scanCooldown > 0) {
         state.player.scanCooldown = Math.max(0, state.player.scanCooldown - dt);
