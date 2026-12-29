@@ -26,6 +26,7 @@
   const calvingEl = document.getElementById("calving-text");
   const scoreEl = document.getElementById("score-text");
   const fpsEl = document.getElementById("fps-text");
+  const muteBtn = document.getElementById("mute-btn");
   const menuBtn = document.getElementById("menu-btn");
   const toggleBtn = document.getElementById("toggle-btn");
   const resetBtn = document.getElementById("reset-btn");
@@ -247,6 +248,7 @@
     calving.count += 1;
     calving.flashTimer = 1.1;
     calving.timer = calving.interval;
+    audio.playCalving();
 
     // Spawn separating ice shards from the glacier cliff wall
     const originX = isLeft ? 0.22 : 0.78;
@@ -326,6 +328,68 @@
     };
   }
 
+  /**
+   * Lightweight procedural Web Audio synthesizer for fjord environment SFX.
+   * No external audio assets required; safely unlocks on first user gesture.
+   */
+  const audio = (() => {
+    let audioCtx = null;
+    let muted = false;
+
+    function ensureContext() {
+      if (muted) return null;
+      if (!audioCtx && (window.AudioContext || window.webkitAudioContext)) {
+        const Ctx = window.AudioContext || window.webkitAudioContext;
+        audioCtx = new Ctx();
+      }
+      if (audioCtx && audioCtx.state === "suspended") {
+        audioCtx.resume().catch(() => {});
+      }
+      return audioCtx;
+    }
+
+    function tone(freq, duration, type = "sine", gainValue = 0.08, endFreq = null) {
+      const ctxAudio = ensureContext();
+      if (!ctxAudio) return;
+      const now = ctxAudio.currentTime;
+      const osc = ctxAudio.createOscillator();
+      const gain = ctxAudio.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, now);
+      if (endFreq !== null) {
+        osc.frequency.exponentialRampToValueAtTime(Math.max(20, endFreq), now + duration);
+      }
+      gain.gain.setValueAtTime(gainValue, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
+      osc.connect(gain);
+      gain.connect(ctxAudio.destination);
+      osc.start(now);
+      osc.stop(now + duration);
+    }
+
+    return {
+      isMuted: () => muted,
+      toggleMute: () => {
+        muted = !muted;
+        return muted;
+      },
+      playScan: (isZeroFriction) =>
+        tone(isZeroFriction ? 560 : 420, 0.16, "triangle", 0.06, isZeroFriction ? 880 : 620),
+      playDiscover: (intensity = 0.7) => {
+        const base = 440 + intensity * 260;
+        tone(base, 0.22, "sine", 0.09, base * 1.25);
+        window.setTimeout(() => tone(base * 1.5, 0.28, "sine", 0.07), 70);
+      },
+      playBlocked: () => tone(165, 0.14, "sawtooth", 0.05, 95),
+      playCalving: () => tone(92, 0.45, "sawtooth", 0.07, 42),
+      playVictory: () => {
+        tone(523.25, 0.24, "triangle", 0.07);
+        window.setTimeout(() => tone(659.25, 0.24, "triangle", 0.07), 90);
+        window.setTimeout(() => tone(783.99, 0.36, "triangle", 0.08), 180);
+      },
+    };
+  })();
+
   let state = createInitialState();
 
   /**
@@ -399,6 +463,10 @@
     menuBtn.classList.toggle("hidden", nextStatus === GameState.MENU);
     toggleBtn.disabled = !inRun;
     resetBtn.disabled = !inRun;
+
+    if (nextStatus === GameState.LEVEL_COMPLETE || nextStatus === GameState.VICTORY) {
+      audio.playVictory();
+    }
 
     syncHud();
   }
@@ -501,13 +569,18 @@
 
     if (!newlyDetected) {
       state.score += 10;
-      if (beam.hitType === "iceberg") {
+      if (beam.hitType === "iceberg" || beam.hitType === "pillar") {
+        audio.playBlocked();
         state.scanFeedback = {
-          text: "BEAM BLOCKED BY ICEBERG",
+          text:
+            beam.hitType === "pillar"
+              ? "BEAM BLOCKED BY PILLAR"
+              : "BEAM BLOCKED BY ICEBERG",
           tone: "warn",
           timer: 1.3,
         };
       } else {
+        audio.playScan(state.roomCondition === "zero_friction");
         state.scanFeedback = {
           text: "NO HEAT SIGNAL DETECTED",
           tone: "neutral",
@@ -516,6 +589,7 @@
       }
     } else {
       const latest = state.mappedRecords[state.mappedRecords.length - 1];
+      audio.playDiscover(latest.heatIntensity);
       state.scanFeedback = {
         text: `MAPPED ${latest.id} (${Math.round(latest.heatIntensity * 100)}%)`,
         tone: "hit",
@@ -1900,6 +1974,11 @@
   victoryMenuBtn.addEventListener("click", () =>
     transitionTo(GameState.MENU, { menuView: "main" })
   );
+
+  muteBtn.addEventListener("click", () => {
+    const isMuted = audio.toggleMute();
+    muteBtn.textContent = isMuted ? "Audio: Off" : "Audio: On";
+  });
 
   menuBtn.addEventListener("click", () =>
     transitionTo(GameState.MENU, { menuView: "main" })
