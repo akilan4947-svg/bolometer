@@ -218,6 +218,68 @@
     }));
   }
 
+  function createCalvingState(level = 1) {
+    const interval = level === 1 ? 9.0 : level === 2 ? 7.5 : 6.5;
+    return {
+      interval,
+      timer: interval,
+      flashTimer: 0,
+      count: 0,
+      nextSide: "left", // Alternates "left" | "right" for fairness
+      shards: [],
+    };
+  }
+
+  /**
+   * Trigger a timed iceberg calving event with animated ice separation
+   * and safe route-blocking spawning.
+   */
+  function triggerCalvingEvent() {
+    const calving = state.calving;
+    const isLeft = calving.nextSide === "left";
+    calving.nextSide = isLeft ? "right" : "left";
+    calving.count += 1;
+    calving.flashTimer = 1.1;
+    calving.timer = calving.interval;
+
+    // Spawn separating ice shards from the glacier cliff wall
+    const originX = isLeft ? 0.22 : 0.78;
+    const dirX = isLeft ? 1 : -1;
+    for (let i = 0; i < 5; i += 1) {
+      calving.shards.push({
+        nx: originX + (Math.random() - 0.5) * 0.03,
+        ny: 0.42 + i * 0.045,
+        vx: dirX * (0.04 + Math.random() * 0.06),
+        vy: 0.05 + Math.random() * 0.05,
+        size: 6 + Math.random() * 8,
+        alpha: 1,
+        rot: Math.random() * Math.PI * 2,
+        rotSpeed: (Math.random() - 0.5) * 2.4,
+      });
+    }
+
+    // Fairly spawn a new drifting iceberg only if below the cap
+    const maxIcebergs = state.level === 1 ? 3 : 4;
+    if (state.icebergs.length < maxIcebergs) {
+      const spawnY = 0.46 + (calving.count % 2) * 0.09;
+      const spawnX = isLeft ? 0.28 : 0.72;
+      // Ensure we never spawn directly on top of the player
+      if (Math.abs(state.player.nx - spawnX) > 0.14) {
+        state.icebergs.push({
+          id: `ICE-${state.level}-C${calving.count}`,
+          nx: spawnX,
+          ny: spawnY,
+          vx: dirX * (0.05 + state.level * 0.012),
+          radiusNorm: 0.046,
+          minX: 0.26,
+          maxX: 0.74,
+          phase: calving.count * 1.4,
+          warningLevel: 0.85,
+        });
+      }
+    }
+  }
+
   /**
    * Central game state for Fjord Bolometer.
    */
@@ -232,6 +294,7 @@
       score: 0,
       temperature: 0.5, // Normalized bolometer reading (0.0 - 1.0)
       collisionWarningTimer: 0,
+      calving: createCalvingState(selectedLevel),
       lastFrameTime: 0,
       fpsTimer: 0,
       frameCount: 0,
@@ -285,6 +348,7 @@
       state.heatSources = createHeatSources(state.level);
       state.icebergs = createIcebergObstacles(state.level);
       state.collisionWarningTimer = 0;
+      state.calving = createCalvingState(state.level);
       state.mappedSourceIds = new Set();
       state.mappedRecords = [];
       state.input.left = false;
@@ -594,6 +658,25 @@
         state.collisionWarningTimer = Math.max(0, state.collisionWarningTimer - dt);
       }
 
+      // Advance timed iceberg calving cycle
+      state.calving.timer -= dt;
+      if (state.calving.flashTimer > 0) {
+        state.calving.flashTimer = Math.max(0, state.calving.flashTimer - dt);
+      }
+      if (state.calving.timer <= 0) {
+        triggerCalvingEvent();
+      }
+      for (let i = state.calving.shards.length - 1; i >= 0; i -= 1) {
+        const shard = state.calving.shards[i];
+        shard.nx += shard.vx * dt;
+        shard.ny += shard.vy * dt;
+        shard.rot += shard.rotSpeed * dt;
+        shard.alpha = Math.max(0, shard.alpha - dt * 0.55);
+        if (shard.alpha <= 0) {
+          state.calving.shards.splice(i, 1);
+        }
+      }
+
       // Move drifting iceberg obstacles and resolve solid collisions with player rig
       for (const berg of state.icebergs) {
         const chamber = getChamberAtX(berg.nx, state.level);
@@ -685,6 +768,7 @@
     ) {
       drawChamberDividers(width, height);
       drawIcebergObstacles(width, height);
+      drawCalvingShards(width, height);
       drawHeatSources(width, height);
       drawDirectionalBeam(width, height);
     }
@@ -698,6 +782,7 @@
       drawBolometerGauge(width, height, state.temperature);
       drawThermalMap(width, height);
       drawEnvironmentIndicator();
+      drawCalvingIndicator();
     }
   }
 
@@ -1461,6 +1546,75 @@
         height - 10
       );
     }
+    ctx.restore();
+  }
+
+  /**
+   * Draw animated ice shards separating from the glacier cliffs during calving.
+   */
+  function drawCalvingShards(width, height) {
+    for (const shard of state.calving.shards) {
+      const x = shard.nx * width;
+      const y = shard.ny * height;
+      const s = shard.size;
+
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(shard.rot);
+      ctx.globalAlpha = shard.alpha;
+
+      ctx.fillStyle = "#9be7ff";
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.7)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(0, -s);
+      ctx.lineTo(s * 0.75, -s * 0.1);
+      ctx.lineTo(s * 0.3, s * 0.85);
+      ctx.lineTo(-s * 0.65, s * 0.25);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.restore();
+    }
+  }
+
+  /**
+   * Draw compact calving cycle countdown badge below the environment indicator.
+   */
+  function drawCalvingIndicator() {
+    const isFlash = state.calving.flashTimer > 0;
+    const isWarn = state.calving.timer <= 2.5;
+    const label = isFlash
+      ? "CALVING EVENT!"
+      : `CALVING IN ${Math.max(0, state.calving.timer).toFixed(1)}s`;
+    const x = 14;
+    const y = 44;
+
+    ctx.save();
+    ctx.font = "700 10px system-ui, sans-serif";
+    const textW = ctx.measureText(label).width;
+    const boxW = textW + 24;
+    const boxH = 22;
+
+    ctx.fillStyle = isFlash
+      ? "rgba(84, 34, 24, 0.9)"
+      : isWarn
+      ? "rgba(62, 38, 18, 0.88)"
+      : "rgba(8, 22, 36, 0.78)";
+    ctx.strokeStyle = isFlash
+      ? "rgba(255, 115, 85, 0.9)"
+      : isWarn
+      ? "rgba(255, 190, 100, 0.8)"
+      : "rgba(130, 210, 240, 0.4)";
+    ctx.lineWidth = 1.2;
+    ctx.fillRect(x, y, boxW, boxH);
+    ctx.strokeRect(x, y, boxW, boxH);
+
+    ctx.fillStyle = isFlash ? "#ffd2c2" : isWarn ? "#ffe6bd" : "#cde3f0";
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    ctx.fillText(label, x + 12, y + boxH / 2 + 0.5);
     ctx.restore();
   }
 
