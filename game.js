@@ -125,10 +125,13 @@
         { nx: 0.62, ny: 0.48, radius: 0.052, heatIntensity: 0.7 },
       ],
       2: [
-        { nx: 0.28, ny: 0.48, radius: 0.038, heatIntensity: 0.72 },
-        { nx: 0.44, ny: 0.3, radius: 0.036, heatIntensity: 0.92 },
-        { nx: 0.62, ny: 0.34, radius: 0.038, heatIntensity: 0.78 },
-        { nx: 0.7, ny: 0.54, radius: 0.038, heatIntensity: 0.6 },
+        // Group A: Left split lane
+        { nx: 0.25, ny: 0.44, radius: 0.036, heatIntensity: 0.72 },
+        { nx: 0.34, ny: 0.28, radius: 0.034, heatIntensity: 0.92 },
+        // Group B: Right split lane
+        { nx: 0.66, ny: 0.29, radius: 0.034, heatIntensity: 0.78 },
+        { nx: 0.75, ny: 0.46, radius: 0.036, heatIntensity: 0.84 },
+        { nx: 0.69, ny: 0.56, radius: 0.034, heatIntensity: 0.64 },
       ],
       3: [
         { nx: 0.26, ny: 0.52, radius: 0.035, heatIntensity: 0.66 },
@@ -195,9 +198,10 @@
       // Controlled tutorial: no drifting icebergs obstructing sightlines
       1: [],
       2: [
-        { nx: 0.32, ny: 0.56, vx: 0.075, radiusNorm: 0.055, minX: 0.26, maxX: 0.48 },
-        { nx: 0.65, ny: 0.44, vx: -0.07, radiusNorm: 0.052, minX: 0.44, maxX: 0.73 },
-        { nx: 0.5, ny: 0.33, vx: 0.06, radiusNorm: 0.048, minX: 0.3, maxX: 0.7 },
+        { nx: 0.3, ny: 0.56, vx: 0.075, radiusNorm: 0.052, minX: 0.24, maxX: 0.42 },
+        { nx: 0.66, ny: 0.52, vx: -0.072, radiusNorm: 0.05, minX: 0.56, maxX: 0.74 },
+        { nx: 0.36, ny: 0.36, vx: 0.06, radiusNorm: 0.044, minX: 0.25, maxX: 0.43 },
+        { nx: 0.63, ny: 0.37, vx: -0.064, radiusNorm: 0.044, minX: 0.56, maxX: 0.74 },
       ],
       3: [
         { nx: 0.31, ny: 0.58, vx: 0.09, radiusNorm: 0.055, minX: 0.25, maxX: 0.48 },
@@ -810,6 +814,9 @@
       state.status === GameState.PAUSED
     ) {
       drawChamberDividers(width, height);
+      if (state.level === 2) {
+        drawSplitLanePillar(width, height);
+      }
       drawIcebergObstacles(width, height);
       drawCalvingShards(width, height);
       drawHeatSources(width, height);
@@ -1083,6 +1090,19 @@
         closest = t;
         hit = true;
         hitType = "iceberg";
+      }
+    }
+
+    // Check central split-lane glacier pillar in Level 2
+    if (state.level === 2) {
+      const px = width * 0.5;
+      const py = height * 0.42;
+      const pr = Math.min(width, height) * 0.055;
+      const t = rayCircleIntersect(startX, startY, dx, dy, px, py, pr);
+      if (t !== null && t < closest) {
+        closest = t;
+        hit = true;
+        hitType = "pillar";
       }
     }
 
@@ -1973,6 +1993,51 @@
     resizeCanvas();
     render();
   });
+
+  /**
+   * Draw the central split-lane glacier pillar for Level 2.
+   * Divides scanning sightlines into left and right lanes.
+   */
+  function drawSplitLanePillar(width, height) {
+    const cx = width * 0.5;
+    const cy = height * 0.42;
+    const r = Math.min(width, height) * 0.055;
+
+    ctx.save();
+    ctx.translate(cx, cy);
+
+    // Subtle dark base shadow
+    ctx.fillStyle = "rgba(4, 12, 22, 0.55)";
+    ctx.beginPath();
+    ctx.ellipse(0, r * 0.9, r * 1.1, r * 0.35, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Central glacier spire
+    ctx.fillStyle = "#10283f";
+    ctx.strokeStyle = "rgba(120, 225, 240, 0.72)";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(0, -r * 1.25);
+    ctx.lineTo(r * 0.92, -r * 0.15);
+    ctx.lineTo(r * 0.72, r * 0.85);
+    ctx.lineTo(-r * 0.72, r * 0.85);
+    ctx.lineTo(-r * 0.92, -r * 0.15);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Lit icy ridge
+    ctx.fillStyle = "rgba(155, 231, 255, 0.25)";
+    ctx.beginPath();
+    ctx.moveTo(0, -r * 1.25);
+    ctx.lineTo(r * 0.92, -r * 0.15);
+    ctx.lineTo(0, r * 0.1);
+    ctx.lineTo(-r * 0.92, -r * 0.15);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.restore();
+  }
 
   /**
    * Draw large drifting iceberg obstacles with pulsing hazard warning effects.
