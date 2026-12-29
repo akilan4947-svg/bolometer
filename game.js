@@ -184,6 +184,41 @@
   }
 
   /**
+   * Create drifting floating iceberg obstacles inside the fjord channel.
+   */
+  function createIcebergObstacles(level = 1) {
+    const configs = {
+      1: [
+        { nx: 0.34, ny: 0.56, vx: 0.055, radiusNorm: 0.055, minX: 0.27, maxX: 0.48 },
+        { nx: 0.66, ny: 0.47, vx: -0.05, radiusNorm: 0.05, minX: 0.48, maxX: 0.72 },
+      ],
+      2: [
+        { nx: 0.32, ny: 0.56, vx: 0.075, radiusNorm: 0.055, minX: 0.26, maxX: 0.48 },
+        { nx: 0.65, ny: 0.44, vx: -0.07, radiusNorm: 0.052, minX: 0.44, maxX: 0.73 },
+        { nx: 0.5, ny: 0.33, vx: 0.06, radiusNorm: 0.048, minX: 0.3, maxX: 0.7 },
+      ],
+      3: [
+        { nx: 0.31, ny: 0.58, vx: 0.09, radiusNorm: 0.055, minX: 0.25, maxX: 0.48 },
+        { nx: 0.68, ny: 0.48, vx: -0.088, radiusNorm: 0.055, minX: 0.45, maxX: 0.74 },
+        { nx: 0.46, ny: 0.34, vx: 0.08, radiusNorm: 0.05, minX: 0.28, maxX: 0.72 },
+      ],
+    };
+
+    const chosen = configs[level] || configs[1];
+    return chosen.map((cfg, idx) => ({
+      id: `ICE-${level}-${idx + 1}`,
+      nx: cfg.nx,
+      ny: cfg.ny,
+      vx: cfg.vx,
+      radiusNorm: cfg.radiusNorm,
+      minX: cfg.minX,
+      maxX: cfg.maxX,
+      phase: idx * 1.9,
+      warningLevel: 0, // 0..1 proximity/collision hazard glow
+    }));
+  }
+
+  /**
    * Central game state for Fjord Bolometer.
    */
   function createInitialState(selectedLevel = 1) {
@@ -196,6 +231,7 @@
       levelTime: 0,
       score: 0,
       temperature: 0.5, // Normalized bolometer reading (0.0 - 1.0)
+      collisionWarningTimer: 0,
       lastFrameTime: 0,
       fpsTimer: 0,
       frameCount: 0,
@@ -207,6 +243,7 @@
       player: createPlayerRig(),
       scans: [], // Active bolometer scan pulses
       heatSources: createHeatSources(selectedLevel),
+      icebergs: createIcebergObstacles(selectedLevel),
       mappedSourceIds: new Set(), // Tracks already mapped IDs to prevent double-counting
       mappedRecords: [], // Ordered list of discovered thermal sources
       viewport: {
@@ -246,6 +283,8 @@
       state.player = createPlayerRig();
       state.scans = [];
       state.heatSources = createHeatSources(state.level);
+      state.icebergs = createIcebergObstacles(state.level);
+      state.collisionWarningTimer = 0;
       state.mappedSourceIds = new Set();
       state.mappedRecords = [];
       state.input.left = false;
@@ -550,6 +589,48 @@
           source.revealPulse = Math.max(0, source.revealPulse - dt * 1.4);
         }
       }
+
+      if (state.collisionWarningTimer > 0) {
+        state.collisionWarningTimer = Math.max(0, state.collisionWarningTimer - dt);
+      }
+
+      // Move drifting iceberg obstacles and resolve solid collisions with player rig
+      for (const berg of state.icebergs) {
+        const chamber = getChamberAtX(berg.nx, state.level);
+        const speedMod =
+          chamber.condition === "zero_friction"
+            ? 1.25
+            : chamber.condition === "high_friction"
+            ? 0.65
+            : 1.0;
+
+        berg.nx += berg.vx * speedMod * dt;
+        if (berg.nx < berg.minX) {
+          berg.nx = berg.minX;
+          berg.vx = Math.abs(berg.vx);
+        } else if (berg.nx > berg.maxX) {
+          berg.nx = berg.maxX;
+          berg.vx = -Math.abs(berg.vx);
+        }
+
+        // Proximity warning glow
+        const dx = player.nx - berg.nx;
+        const dy = player.ny - berg.ny;
+        const dist = Math.hypot(dx, dy);
+        const warnDist = berg.radiusNorm + player.halfWidthNorm + 0.08;
+        berg.warningLevel = Math.max(0, Math.min(1, 1 - dist / warnDist));
+
+        // Solid circle collision resolution
+        const minDist = berg.radiusNorm + player.halfWidthNorm;
+        if (dist < minDist && dist > 1e-5) {
+          const nx = dx / dist;
+          const overlap = minDist - dist;
+          player.nx += nx * overlap;
+          player.vx = nx * Math.max(0.12, Math.abs(player.vx) * 0.6);
+          state.collisionWarningTimer = 0.35;
+          berg.warningLevel = 1;
+        }
+      }
     }
 
     // Gentle floating motion on the fjord surface
@@ -603,6 +684,7 @@
       state.status === GameState.PAUSED
     ) {
       drawChamberDividers(width, height);
+      drawIcebergObstacles(width, height);
       drawHeatSources(width, height);
       drawDirectionalBeam(width, height);
     }
@@ -853,6 +935,20 @@
         closest = t;
         hit = true;
         hitType = "ice";
+      }
+    }
+
+    // Check drifting solid iceberg obstacles (obstruct scanning beam)
+    const minDim = Math.min(width, height);
+    for (const berg of state.icebergs) {
+      const bx = berg.nx * width;
+      const by = berg.ny * height;
+      const br = berg.radiusNorm * minDim;
+      const t = rayCircleIntersect(startX, startY, dx, dy, bx, by, br);
+      if (t !== null && t < closest) {
+        closest = t;
+        hit = true;
+        hitType = "iceberg";
       }
     }
 
@@ -1604,6 +1700,81 @@
     resizeCanvas();
     render();
   });
+
+  /**
+   * Draw large drifting iceberg obstacles with pulsing hazard warning effects.
+   */
+  function drawIcebergObstacles(width, height) {
+    const minDim = Math.min(width, height);
+    const pulse = 0.65 + 0.35 * Math.sin(state.elapsedTime * 6);
+
+    for (const berg of state.icebergs) {
+      const bob = Math.sin(state.elapsedTime * 1.6 + berg.phase) * 3;
+      const x = berg.nx * width;
+      const y = berg.ny * height + bob;
+      const r = berg.radiusNorm * minDim;
+      const hazard = Math.max(berg.warningLevel, state.collisionWarningTimer > 0 ? 0.5 : 0);
+
+      ctx.save();
+      ctx.translate(x, y);
+
+      // Visual warning aura when player approaches or collides
+      if (hazard > 0.05) {
+        const warnR = r * (1.25 + hazard * 0.45 * pulse);
+        const warnGrad = ctx.createRadialGradient(0, 0, r * 0.5, 0, 0, warnR);
+        warnGrad.addColorStop(0, `rgba(255, 110, 75, ${(0.35 * hazard).toFixed(3)})`);
+        warnGrad.addColorStop(1, "rgba(255, 80, 50, 0)");
+        ctx.fillStyle = warnGrad;
+        ctx.beginPath();
+        ctx.arc(0, 0, warnR, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Solid iceberg polygon body
+      ctx.fillStyle = "#163048";
+      ctx.strokeStyle =
+        hazard > 0.25
+          ? `rgba(255, 130, 85, ${(0.75 + 0.25 * pulse).toFixed(3)})`
+          : "rgba(130, 215, 240, 0.72)";
+      ctx.lineWidth = hazard > 0.25 ? 2.5 : 1.75;
+      ctx.beginPath();
+      ctx.moveTo(-r * 0.92, r * 0.28);
+      ctx.lineTo(-r * 0.62, -r * 0.76);
+      ctx.lineTo(r * 0.08, -r * 0.96);
+      ctx.lineTo(r * 0.78, -r * 0.42);
+      ctx.lineTo(r * 0.96, r * 0.34);
+      ctx.lineTo(r * 0.32, r * 0.88);
+      ctx.lineTo(-r * 0.5, r * 0.82);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // Lit upper ice ridge
+      ctx.fillStyle = "rgba(170, 232, 250, 0.28)";
+      ctx.beginPath();
+      ctx.moveTo(-r * 0.62, -r * 0.76);
+      ctx.lineTo(r * 0.08, -r * 0.96);
+      ctx.lineTo(r * 0.78, -r * 0.42);
+      ctx.lineTo(r * 0.04, -r * 0.12);
+      ctx.closePath();
+      ctx.fill();
+
+      // Subtle hazard diamond emblem in center
+      ctx.strokeStyle =
+        hazard > 0.25 ? "rgba(255, 190, 120, 0.92)" : "rgba(255, 160, 100, 0.55)";
+      ctx.lineWidth = 1.4;
+      const d = r * 0.24;
+      ctx.beginPath();
+      ctx.moveTo(0, -d);
+      ctx.lineTo(d, 0);
+      ctx.lineTo(0, d);
+      ctx.lineTo(-d, 0);
+      ctx.closePath();
+      ctx.stroke();
+
+      ctx.restore();
+    }
+  }
 
   /**
    * Draw ONLY detected heat sources. Undetected sources remain invisible.
