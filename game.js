@@ -102,6 +102,45 @@
   }
 
   /**
+   * Generate hidden heat sources inside the fjord chamber for the given level.
+   * Positions remain invisible until successfully scanned by the bolometer beam.
+   */
+  function createHeatSources(level) {
+    const layouts = {
+      1: [
+        { nx: 0.36, ny: 0.44, radius: 0.042, heatIntensity: 0.68 },
+        { nx: 0.56, ny: 0.36, radius: 0.04, heatIntensity: 0.85 },
+        { nx: 0.64, ny: 0.52, radius: 0.042, heatIntensity: 0.54 },
+      ],
+      2: [
+        { nx: 0.28, ny: 0.48, radius: 0.038, heatIntensity: 0.72 },
+        { nx: 0.44, ny: 0.3, radius: 0.036, heatIntensity: 0.92 },
+        { nx: 0.62, ny: 0.34, radius: 0.038, heatIntensity: 0.78 },
+        { nx: 0.7, ny: 0.54, radius: 0.038, heatIntensity: 0.6 },
+      ],
+      3: [
+        { nx: 0.26, ny: 0.52, radius: 0.035, heatIntensity: 0.66 },
+        { nx: 0.39, ny: 0.27, radius: 0.035, heatIntensity: 0.95 },
+        { nx: 0.52, ny: 0.42, radius: 0.036, heatIntensity: 0.82 },
+        { nx: 0.67, ny: 0.28, radius: 0.035, heatIntensity: 0.88 },
+        { nx: 0.74, ny: 0.5, radius: 0.035, heatIntensity: 0.58 },
+      ],
+    };
+
+    const chosen = layouts[level] || layouts[1];
+    return chosen.map((item, idx) => ({
+      id: `HS-${level}-${String(idx + 1).padStart(2, "0")}`,
+      nx: item.nx,
+      ny: item.ny,
+      radius: item.radius,
+      heatIntensity: item.heatIntensity,
+      detected: false,
+      detectionState: "hidden", // "hidden" | "detected"
+      revealPulse: 0,
+    }));
+  }
+
+  /**
    * Central game state for Fjord Bolometer.
    */
   function createInitialState(selectedLevel = 1) {
@@ -123,6 +162,7 @@
       },
       player: createPlayerRig(),
       scans: [], // Active bolometer scan pulses
+      heatSources: createHeatSources(selectedLevel),
       viewport: {
         width: BASE_WIDTH,
         height: BASE_HEIGHT,
@@ -158,6 +198,7 @@
       state.temperature = 0.5;
       state.player = createPlayerRig();
       state.scans = [];
+      state.heatSources = createHeatSources(state.level);
       state.input.left = false;
       state.input.right = false;
     }
@@ -261,7 +302,35 @@
 
     state.player.scanCooldown = state.player.scanCooldownMax;
     state.player.beamActiveTimer = 0.28;
-    state.score += 10;
+
+    // Check hidden heat sources along the unobstructed beam segment
+    const beam = castBolometerBeam(width, height);
+    const dx = Math.cos(beam.angle);
+    const dy = Math.sin(beam.angle);
+    const minDim = Math.min(width, height);
+    let newlyDetected = false;
+
+    for (const source of state.heatSources) {
+      if (source.detected) continue;
+      const sx = source.nx * width;
+      const sy = source.ny * height;
+      const sr = source.radius * minDim;
+      const t = rayCircleIntersect(beam.startX, beam.startY, dx, dy, sx, sy, sr);
+
+      if (t !== null && t <= beam.distance) {
+        source.detected = true;
+        source.detectionState = "detected";
+        source.revealPulse = 1;
+        state.score += Math.round(100 * source.heatIntensity);
+        state.temperature = Math.min(1, Math.max(0.2, source.heatIntensity));
+        newlyDetected = true;
+      }
+    }
+
+    if (!newlyDetected) {
+      state.score += 10;
+    }
+
     syncHud();
   }
 
@@ -339,6 +408,13 @@
           state.scans.splice(i, 1);
         }
       }
+
+      // Decay reveal pulse animation on detected heat sources
+      for (const source of state.heatSources) {
+        if (source.revealPulse > 0) {
+          source.revealPulse = Math.max(0, source.revealPulse - dt * 1.4);
+        }
+      }
     }
 
     // Gentle floating motion on the fjord surface
@@ -391,6 +467,7 @@
       state.status === GameState.PLAYING ||
       state.status === GameState.PAUSED
     ) {
+      drawHeatSources(width, height);
       drawDirectionalBeam(width, height);
     }
     drawScanPulses();
@@ -1213,10 +1290,74 @@
     render();
   });
 
+  /**
+   * Draw ONLY detected heat sources. Undetected sources remain invisible.
+   */
+  function drawHeatSources(width, height) {
+    const minDim = Math.min(width, height);
+    for (const source of state.heatSources) {
+      if (!source.detected) continue;
+
+      const x = source.nx * width;
+      const y = source.ny * height;
+      const r = source.radius * minDim;
+      const pulse = 0.85 + 0.15 * Math.sin(state.elapsedTime * 4 + source.heatIntensity * 6);
+      const glowRadius = r * (1.8 + source.revealPulse * 1.2) * pulse;
+
+      ctx.save();
+
+      // Thermal glow aura
+      const grad = ctx.createRadialGradient(x, y, 2, x, y, glowRadius);
+      grad.addColorStop(0, `rgba(255, 196, 110, ${(0.85 * source.heatIntensity).toFixed(2)})`);
+      grad.addColorStop(0.45, `rgba(255, 107, 74, ${(0.48 * source.heatIntensity).toFixed(2)})`);
+      grad.addColorStop(1, "rgba(255, 80, 50, 0)");
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(x, y, glowRadius, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Expanding ping ring when first discovered
+      if (source.revealPulse > 0) {
+        const ringR = r + (1 - source.revealPulse) * r * 2.1;
+        ctx.strokeStyle = `rgba(255, 210, 140, ${source.revealPulse.toFixed(2)})`;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(x, y, ringR, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      // Detected signature marker
+      ctx.strokeStyle = "rgba(255, 190, 115, 0.9)";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(x, y, r * 0.52, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.fillStyle = "#ffe6bd";
+      ctx.font = "11px system-ui, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "bottom";
+      ctx.fillText(
+        `${source.id} • ${Math.round(source.heatIntensity * 100)}%`,
+        x,
+        y - r * 0.65
+      );
+
+      ctx.restore();
+    }
+  }
+
   // Expose minimal state transition helpers for testing/integration.
   window.FjordBolometer = Object.freeze({
     GameState,
     getState: () => state.status,
+    getHeatSources: () =>
+      state.heatSources.map(({ id, heatIntensity, detected, detectionState }) => ({
+        id,
+        heatIntensity,
+        detected,
+        detectionState,
+      })),
     transitionTo,
     completeCurrentLevel,
     triggerGameOver,
