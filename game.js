@@ -95,6 +95,8 @@
       maxAngle: -0.22,
       turnSpeed: 2.6, // rad/s for keyboard aiming
       bobOffset: 0,
+      scanCooldown: 0,
+      scanCooldownMax: 0.35,
     };
   }
 
@@ -119,6 +121,7 @@
         right: false,
       },
       player: createPlayerRig(),
+      scans: [], // Active bolometer scan pulses
       viewport: {
         width: BASE_WIDTH,
         height: BASE_HEIGHT,
@@ -153,6 +156,7 @@
       state.levelTime = 0;
       state.temperature = 0.5;
       state.player = createPlayerRig();
+      state.scans = [];
       state.input.left = false;
       state.input.right = false;
     }
@@ -233,6 +237,32 @@
     }
   }
 
+  function triggerScan() {
+    if (state.status !== GameState.PLAYING) return;
+    if (state.player.scanCooldown > 0) return;
+
+    const { width, height } = state.viewport;
+    const scale = Math.max(0.65, Math.min(1.25, Math.min(width / BASE_WIDTH, height / BASE_HEIGHT)));
+    const pivotX = state.player.nx * width;
+    const pivotY = state.player.ny * height + state.player.bobOffset - 6 * scale;
+    const muzzleDist = 46 * scale;
+    const angle = state.player.angle;
+
+    state.scans.push({
+      x: pivotX + Math.cos(angle) * muzzleDist,
+      y: pivotY + Math.sin(angle) * muzzleDist,
+      angle,
+      distance: 0,
+      maxDistance: Math.min(width, height) * 0.72,
+      speed: Math.min(width, height) * 1.15,
+      alpha: 1,
+    });
+
+    state.player.scanCooldown = state.player.scanCooldownMax;
+    state.score += 10;
+    syncHud();
+  }
+
   function nextLevel() {
     if (state.level >= TOTAL_LEVELS) {
       transitionTo(GameState.VICTORY);
@@ -289,6 +319,20 @@
       // Smoothly interpolate barrel angle toward targetAngle
       const blend = Math.min(1, dt * 14);
       state.player.angle += (state.player.targetAngle - state.player.angle) * blend;
+
+      if (state.player.scanCooldown > 0) {
+        state.player.scanCooldown = Math.max(0, state.player.scanCooldown - dt);
+      }
+
+      // Advance active bolometer scan pulses
+      for (let i = state.scans.length - 1; i >= 0; i -= 1) {
+        const scan = state.scans[i];
+        scan.distance += scan.speed * dt;
+        scan.alpha = Math.max(0, 1 - scan.distance / scan.maxDistance);
+        if (scan.distance >= scan.maxDistance) {
+          state.scans.splice(i, 1);
+        }
+      }
     }
 
     // Gentle floating motion on the fjord surface
@@ -337,6 +381,7 @@
     drawFloatingIce(width, height);
     drawGlacierChannel(width, height);
     drawWaterReflection(width, height);
+    drawScanPulses();
     drawBolometerRig(width, height);
 
     if (
@@ -548,6 +593,35 @@
         else ctx.lineTo(x, waveY);
       }
       ctx.stroke();
+    }
+  }
+
+  /**
+   * Draw active radiant bolometer scan pulses emitted from the barrel.
+   */
+  function drawScanPulses() {
+    for (const scan of state.scans) {
+      const cx = scan.x + Math.cos(scan.angle) * scan.distance;
+      const cy = scan.y + Math.sin(scan.angle) * scan.distance;
+      const spread = 12 + scan.distance * 0.14;
+
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(scan.angle);
+
+      ctx.strokeStyle = `rgba(142, 246, 239, ${scan.alpha.toFixed(3)})`;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(0, 0, spread, -0.55, 0.55);
+      ctx.stroke();
+
+      ctx.strokeStyle = `rgba(78, 205, 196, ${(scan.alpha * 0.55).toFixed(3)})`;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(-6, 0, spread * 0.72, -0.45, 0.45);
+      ctx.stroke();
+
+      ctx.restore();
     }
   }
 
@@ -861,7 +935,9 @@
   });
 
   canvas.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0) return;
     updateAimFromPointer(event.clientX, event.clientY);
+    triggerScan();
   });
 
   window.addEventListener("keydown", (event) => {
@@ -869,6 +945,27 @@
       if (state.status === GameState.PLAYING || state.status === GameState.PAUSED) {
         event.preventDefault();
         togglePause();
+      }
+      return;
+    }
+
+    if (event.key === "r" || event.key === "R") {
+      if (
+        state.status === GameState.PLAYING ||
+        state.status === GameState.PAUSED ||
+        state.status === GameState.LEVEL_COMPLETE ||
+        state.status === GameState.GAME_OVER
+      ) {
+        event.preventDefault();
+        startGame(state.level, false);
+      }
+      return;
+    }
+
+    if (event.code === "Space") {
+      if (state.status === GameState.PLAYING) {
+        event.preventDefault();
+        triggerScan();
       }
       return;
     }
