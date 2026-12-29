@@ -153,16 +153,10 @@
   }
 
   /**
-   * Level 1 is a single controlled tutorial chamber with normal friction.
-   * Levels 2 and 3 divide the fjord into 3 alternating friction chambers.
+   * Divide the fjord into 3 alternating chambers on every level so players
+   * experience both high-friction and zero-friction conditions starting in Level 1.
    */
   function getChambers(level = 1) {
-    if (level === 1) {
-      return [
-        { id: 1, label: "TUTORIAL", minX: 0.0, maxX: 1.0, condition: "normal" },
-      ];
-    }
-
     const startWithZero = level % 2 === 0;
     const cond = (idx) => {
       const isZero = startWithZero ? idx % 2 === 0 : idx % 2 === 1;
@@ -704,8 +698,9 @@
         state.scanFeedback.timer = Math.max(0, state.scanFeedback.timer - dt);
       }
 
-      // Advance timed iceberg calving cycle (disabled in Level 1 tutorial)
-      if (state.level > 1) {
+      // In Level 1, activate the iceberg calving cycle after the first heat source is mapped
+      const calvingActive = state.level > 1 || state.mappedRecords.length >= 1;
+      if (calvingActive) {
         state.calving.timer -= dt;
         if (state.calving.flashTimer > 0) {
           state.calving.flashTimer = Math.max(0, state.calving.flashTimer - dt);
@@ -831,7 +826,7 @@
       drawScanFeedback(width, height);
       drawThermalMap(width, height);
       drawEnvironmentIndicator();
-      if (state.level > 1) {
+      if (state.level > 1 || state.mappedRecords.length >= 1) {
         drawCalvingIndicator();
       }
       if (state.level === 1 && state.status === GameState.PLAYING) {
@@ -1725,12 +1720,12 @@
    */
   function drawTutorialPrompt(width) {
     const mapped = state.mappedRecords.length;
-    const total = state.heatSources.length;
-    const remaining = Math.max(0, total - mapped);
     const text =
       mapped === 0
-        ? "TUTORIAL: Aim with Mouse • Left-Click or SPACE to Scan the Fjord"
-        : `GREAT! ${remaining} hidden heat source${remaining === 1 ? "" : "s"} left to map`;
+        ? "STEP 1/3: Aim with Mouse • Left-Click or SPACE to Scan"
+        : mapped === 1
+        ? "STEP 2/3: Use A/D or Arrows to Glide (High vs Zero Friction)"
+        : "STEP 3/3: Watch Calving Icebergs! Map the last heat source";
 
     ctx.save();
     ctx.font = "600 12px system-ui, sans-serif";
