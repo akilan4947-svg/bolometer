@@ -4,6 +4,16 @@
   const BASE_WIDTH = 960;
   const BASE_HEIGHT = 540;
   const MAX_DELTA_SECONDS = 0.05;
+  const TOTAL_LEVELS = 3;
+
+  const GameState = Object.freeze({
+    MENU: "menu",
+    PLAYING: "playing",
+    PAUSED: "paused",
+    LEVEL_COMPLETE: "level_complete",
+    GAME_OVER: "game_over",
+    VICTORY: "victory",
+  });
 
   const canvas = document.getElementById("gameCanvas");
   const ctx = canvas.getContext("2d");
@@ -19,6 +29,14 @@
   const mainMenuEl = document.getElementById("main-menu");
   const levelMenuEl = document.getElementById("level-menu");
   const howToPlayMenuEl = document.getElementById("how-to-play-menu");
+  const pauseMenuEl = document.getElementById("pause-menu");
+  const levelCompleteMenuEl = document.getElementById("level-complete-menu");
+  const gameOverMenuEl = document.getElementById("game-over-menu");
+  const victoryMenuEl = document.getElementById("victory-menu");
+
+  const levelCompleteSummaryEl = document.getElementById("level-complete-summary");
+  const gameOverSummaryEl = document.getElementById("game-over-summary");
+  const victorySummaryEl = document.getElementById("victory-summary");
 
   const playBtn = document.getElementById("play-btn");
   const levelSelectBtn = document.getElementById("level-select-btn");
@@ -26,6 +44,15 @@
   const levelBackBtn = document.getElementById("level-back-btn");
   const levelPlayBtn = document.getElementById("level-play-btn");
   const howBackBtn = document.getElementById("how-back-btn");
+  const resumeBtn = document.getElementById("resume-btn");
+  const pauseResetBtn = document.getElementById("pause-reset-btn");
+  const pauseMenuBtn = document.getElementById("pause-menu-btn");
+  const nextLevelBtn = document.getElementById("next-level-btn");
+  const lcMenuBtn = document.getElementById("lc-menu-btn");
+  const retryBtn = document.getElementById("retry-btn");
+  const goMenuBtn = document.getElementById("go-menu-btn");
+  const playAgainBtn = document.getElementById("play-again-btn");
+  const victoryMenuBtn = document.getElementById("victory-menu-btn");
   const levelButtons = Array.from(document.querySelectorAll(".level-btn"));
 
   /**
@@ -60,10 +87,11 @@
    */
   function createInitialState(selectedLevel = 1) {
     return {
-      screen: "menu", // "menu" | "levels" | "how" | "playing"
-      running: false, // Game starts only when the player selects Play Game
+      status: GameState.MENU,
+      menuView: "main", // "main" | "levels" | "how"
       level: selectedLevel,
       elapsedTime: 0,
+      levelTime: 0,
       score: 0,
       temperature: 0.5, // Normalized bolometer reading (0.0 - 1.0)
       lastFrameTime: 0,
@@ -83,41 +111,110 @@
   let state = createInitialState();
 
   /**
-   * Switch between menu overlays and active gameplay.
+   * Single source of truth for all state transitions.
+   * Prevents duplicate loops, stale timers, and mismatched overlays.
    */
-  function setScreen(screenName) {
-    state.screen = screenName;
-    mainMenuEl.classList.toggle("hidden", screenName !== "menu");
-    levelMenuEl.classList.toggle("hidden", screenName !== "levels");
-    howToPlayMenuEl.classList.toggle("hidden", screenName !== "how");
-
-    const inGame = screenName === "playing";
-    menuBtn.classList.toggle("hidden", !inGame);
-    toggleBtn.disabled = !inGame;
-    resetBtn.disabled = !inGame;
-
-    if (!inGame) {
-      state.running = false;
+  function transitionTo(nextStatus, options = {}) {
+    if (!Object.values(GameState).includes(nextStatus)) {
+      return;
     }
+
+    if (typeof options.level === "number") {
+      state.level = Math.max(1, Math.min(TOTAL_LEVELS, options.level));
+      syncLevelSelectionUI();
+    }
+
+    if (options.menuView) {
+      state.menuView = options.menuView;
+    }
+
+    if (options.resetLevel) {
+      state.levelTime = 0;
+      state.temperature = 0.5;
+    }
+
+    if (options.resetScore) {
+      state.score = 0;
+    }
+
+    state.status = nextStatus;
+
+    // Reset frame timestamp when entering active play to avoid a large dt spike.
+    if (nextStatus === GameState.PLAYING) {
+      state.lastFrameTime = 0;
+    }
+
+    // Update overlay visibility strictly from state.status and state.menuView.
+    const inMenu = nextStatus === GameState.MENU;
+    mainMenuEl.classList.toggle("hidden", !(inMenu && state.menuView === "main"));
+    levelMenuEl.classList.toggle("hidden", !(inMenu && state.menuView === "levels"));
+    howToPlayMenuEl.classList.toggle("hidden", !(inMenu && state.menuView === "how"));
+    pauseMenuEl.classList.toggle("hidden", nextStatus !== GameState.PAUSED);
+    levelCompleteMenuEl.classList.toggle("hidden", nextStatus !== GameState.LEVEL_COMPLETE);
+    gameOverMenuEl.classList.toggle("hidden", nextStatus !== GameState.GAME_OVER);
+    victoryMenuEl.classList.toggle("hidden", nextStatus !== GameState.VICTORY);
+
+    // Sync contextual summary text.
+    if (nextStatus === GameState.LEVEL_COMPLETE) {
+      levelCompleteSummaryEl.textContent = `Sector ${state.level} cleared • Score: ${state.score}`;
+    } else if (nextStatus === GameState.GAME_OVER) {
+      gameOverSummaryEl.textContent = `Sector ${state.level} • Score: ${state.score}`;
+    } else if (nextStatus === GameState.VICTORY) {
+      victorySummaryEl.textContent = `Final Score: ${state.score}`;
+    }
+
+    // Sync footer controls.
+    const inRun =
+      nextStatus === GameState.PLAYING || nextStatus === GameState.PAUSED;
+    menuBtn.classList.toggle("hidden", nextStatus === GameState.MENU);
+    toggleBtn.disabled = !inRun;
+    resetBtn.disabled = !inRun;
 
     syncHud();
   }
 
-  function startGame() {
-    state.score = 0;
-    state.temperature = 0.5;
-    state.running = true;
-    state.lastFrameTime = 0;
-    setScreen("playing");
-  }
-
-  function selectLevel(levelNumber) {
-    state.level = levelNumber;
+  function syncLevelSelectionUI() {
     for (const btn of levelButtons) {
-      const isSelected = Number(btn.dataset.level) === levelNumber;
-      btn.classList.toggle("selected", isSelected);
+      btn.classList.toggle("selected", Number(btn.dataset.level) === state.level);
     }
-    syncHud();
+  }
+
+  function startGame(level = state.level, resetScore = true) {
+    transitionTo(GameState.PLAYING, {
+      level,
+      resetLevel: true,
+      resetScore,
+    });
+  }
+
+  function completeCurrentLevel() {
+    if (state.status !== GameState.PLAYING) return;
+    if (state.level >= TOTAL_LEVELS) {
+      transitionTo(GameState.VICTORY);
+    } else {
+      transitionTo(GameState.LEVEL_COMPLETE);
+    }
+  }
+
+  function triggerGameOver() {
+    if (state.status !== GameState.PLAYING) return;
+    transitionTo(GameState.GAME_OVER);
+  }
+
+  function togglePause() {
+    if (state.status === GameState.PLAYING) {
+      transitionTo(GameState.PAUSED);
+    } else if (state.status === GameState.PAUSED) {
+      transitionTo(GameState.PLAYING);
+    }
+  }
+
+  function nextLevel() {
+    if (state.level >= TOTAL_LEVELS) {
+      transitionTo(GameState.VICTORY);
+    } else {
+      startGame(state.level + 1, false);
+    }
   }
 
   /**
@@ -143,14 +240,15 @@
    * Update background animation and active gameplay state.
    */
   function update(dt) {
-    // Keep the fjord background gently animated on menu screens too.
-    if (state.screen !== "playing" || state.running) {
+    // Freeze world motion only when explicitly paused.
+    if (state.status !== GameState.PAUSED) {
       state.elapsedTime += dt;
     }
 
-    if (state.screen === "playing" && state.running) {
+    if (state.status === GameState.PLAYING) {
+      state.levelTime += dt;
       const levelSpeed = 1.4 + (state.level - 1) * 0.45;
-      state.temperature = 0.5 + 0.35 * Math.sin(state.elapsedTime * levelSpeed);
+      state.temperature = 0.5 + 0.35 * Math.sin(state.levelTime * levelSpeed);
     }
   }
 
@@ -174,7 +272,6 @@
     drawCelestialGlow(width, height);
     drawAurora(width, height);
 
-    // Distant fjord ridge silhouettes
     drawMountainLayer(width, height, height * 0.56, "#091523", [
       [0, 0.08],
       [0.14, -0.26],
@@ -187,7 +284,6 @@
       [1, 0.06],
     ]);
 
-    // Atmospheric mist separating the background from the gameplay corridor
     const mist = ctx.createLinearGradient(0, height * 0.42, 0, height * 0.68);
     mist.addColorStop(0, "rgba(78, 205, 196, 0)");
     mist.addColorStop(0.55, "rgba(78, 205, 196, 0.12)");
@@ -195,28 +291,15 @@
     ctx.fillStyle = mist;
     ctx.fillRect(0, height * 0.42, width, height * 0.26);
 
-    // Floating crystalline ice formations in the upper/side space
     drawFloatingIce(width, height);
-
-    // Narrow glacier channel walls framing the central playable corridor
     drawGlacierChannel(width, height);
-
-    // Dark fjord water / reflection floor in the center corridor
     drawWaterReflection(width, height);
 
-    // Show the bolometer gauge only during active gameplay
-    if (state.screen === "playing") {
+    if (
+      state.status === GameState.PLAYING ||
+      state.status === GameState.PAUSED
+    ) {
       drawBolometerGauge(width, height, state.temperature);
-
-      if (!state.running) {
-        ctx.fillStyle = "rgba(4, 8, 18, 0.58)";
-        ctx.fillRect(0, 0, width, height);
-        ctx.fillStyle = "#e6f0f7";
-        ctx.font = `600 ${Math.max(18, Math.round(height * 0.055))}px system-ui, sans-serif`;
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        ctx.fillText("PAUSED", width / 2, height / 2);
-      }
     }
   }
 
@@ -463,20 +546,33 @@
     );
   }
 
-  function syncHud() {
-    if (state.screen === "playing") {
-      statusEl.textContent = state.running ? "Running" : "Paused";
-    } else {
-      statusEl.textContent = "Menu";
+  function formatStatusLabel(status) {
+    switch (status) {
+      case GameState.PLAYING:
+        return "Running";
+      case GameState.PAUSED:
+        return "Paused";
+      case GameState.LEVEL_COMPLETE:
+        return "Level Complete";
+      case GameState.GAME_OVER:
+        return "Game Over";
+      case GameState.VICTORY:
+        return "Victory";
+      default:
+        return "Menu";
     }
+  }
+
+  function syncHud() {
+    statusEl.textContent = formatStatusLabel(state.status);
     levelEl.textContent = `Level: ${state.level}`;
     scoreEl.textContent = `Score: ${state.score}`;
     fpsEl.textContent = `FPS: ${state.fps}`;
-    toggleBtn.textContent = state.running ? "Pause" : "Resume";
+    toggleBtn.textContent = state.status === GameState.PAUSED ? "Resume" : "Pause";
   }
 
   /**
-   * Main animation loop driven by requestAnimationFrame.
+   * Single animation loop driven by requestAnimationFrame.
    */
   function loop(timestamp) {
     if (!state.lastFrameTime) {
@@ -501,49 +597,91 @@
     state.rafId = window.requestAnimationFrame(loop);
   }
 
-  function togglePause() {
-    if (state.screen !== "playing") return;
-    state.running = !state.running;
-    state.lastFrameTime = 0;
-    syncHud();
-  }
-
-  function resetGame() {
-    const previousRafId = state.rafId;
-    const currentLevel = state.level;
-    if (previousRafId !== null) {
-      window.cancelAnimationFrame(previousRafId);
+  function ensureLoopRunning() {
+    if (state.rafId === null) {
+      state.lastFrameTime = 0;
+      state.rafId = window.requestAnimationFrame(loop);
     }
-    state = createInitialState(currentLevel);
-    resizeCanvas();
-    startGame();
-    render();
-    state.rafId = window.requestAnimationFrame(loop);
   }
 
-  // Menu button bindings
-  playBtn.addEventListener("click", startGame);
-  levelPlayBtn.addEventListener("click", startGame);
-  levelSelectBtn.addEventListener("click", () => setScreen("levels"));
-  howToPlayBtn.addEventListener("click", () => setScreen("how"));
-  levelBackBtn.addEventListener("click", () => setScreen("menu"));
-  howBackBtn.addEventListener("click", () => setScreen("menu"));
-  menuBtn.addEventListener("click", () => setScreen("menu"));
+  // Menu & state button bindings
+  playBtn.addEventListener("click", () => startGame(state.level, true));
+  levelPlayBtn.addEventListener("click", () => startGame(state.level, true));
+  levelSelectBtn.addEventListener("click", () =>
+    transitionTo(GameState.MENU, { menuView: "levels" })
+  );
+  howToPlayBtn.addEventListener("click", () =>
+    transitionTo(GameState.MENU, { menuView: "how" })
+  );
+  levelBackBtn.addEventListener("click", () =>
+    transitionTo(GameState.MENU, { menuView: "main" })
+  );
+  howBackBtn.addEventListener("click", () =>
+    transitionTo(GameState.MENU, { menuView: "main" })
+  );
+
+  resumeBtn.addEventListener("click", () => transitionTo(GameState.PLAYING));
+  pauseResetBtn.addEventListener("click", () => startGame(state.level, false));
+  pauseMenuBtn.addEventListener("click", () =>
+    transitionTo(GameState.MENU, { menuView: "main" })
+  );
+
+  nextLevelBtn.addEventListener("click", nextLevel);
+  lcMenuBtn.addEventListener("click", () =>
+    transitionTo(GameState.MENU, { menuView: "main" })
+  );
+
+  retryBtn.addEventListener("click", () => startGame(state.level, false));
+  goMenuBtn.addEventListener("click", () =>
+    transitionTo(GameState.MENU, { menuView: "main" })
+  );
+
+  playAgainBtn.addEventListener("click", () => startGame(1, true));
+  victoryMenuBtn.addEventListener("click", () =>
+    transitionTo(GameState.MENU, { menuView: "main" })
+  );
+
+  menuBtn.addEventListener("click", () =>
+    transitionTo(GameState.MENU, { menuView: "main" })
+  );
+  toggleBtn.addEventListener("click", togglePause);
+  resetBtn.addEventListener("click", () => startGame(state.level, false));
 
   for (const btn of levelButtons) {
-    btn.addEventListener("click", () => selectLevel(Number(btn.dataset.level)));
+    btn.addEventListener("click", () => {
+      state.level = Number(btn.dataset.level);
+      syncLevelSelectionUI();
+      syncHud();
+    });
   }
+
+  window.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" || event.key === "p" || event.key === "P") {
+      if (state.status === GameState.PLAYING || state.status === GameState.PAUSED) {
+        event.preventDefault();
+        togglePause();
+      }
+    }
+  });
 
   window.addEventListener("resize", () => {
     resizeCanvas();
     render();
   });
-  toggleBtn.addEventListener("click", togglePause);
-  resetBtn.addEventListener("click", resetGame);
 
-  // Initialize on the Main Menu with the animated background running.
+  // Expose minimal state transition helpers for testing/integration.
+  window.FjordBolometer = Object.freeze({
+    GameState,
+    getState: () => state.status,
+    transitionTo,
+    completeCurrentLevel,
+    triggerGameOver,
+  });
+
+  // Initialize on the Main Menu with a single animation loop.
   resizeCanvas();
-  setScreen("menu");
+  syncLevelSelectionUI();
+  transitionTo(GameState.MENU, { menuView: "main" });
   render();
-  state.rafId = window.requestAnimationFrame(loop);
+  ensureLoopRunning();
 })();

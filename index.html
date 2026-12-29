@@ -67,11 +67,63 @@
           <ul class="instructions">
             <li>Stay inside the glowing glacier channel corridor.</li>
             <li>Monitor the <strong>Bolometer Flux</strong> gauge at the bottom.</li>
-            <li>Use <strong>Pause</strong> to freeze simulation and <strong>Reset</strong> to restart the run.</li>
+            <li>Press <strong>P</strong> or <strong>Esc</strong> to pause/resume during gameplay.</li>
             <li>Choose a difficulty sector in <strong>Level Select</strong> before launching.</li>
           </ul>
           <div class="panel-actions">
             <button id="how-back-btn" class="btn-secondary" type="button">Back</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Pause Overlay -->
+      <section id="pause-menu" class="overlay hidden" aria-label="Paused">
+        <div class="menu-card">
+          <p class="menu-eyebrow">SIMULATION HALTED</p>
+          <h2 class="panel-title">Paused</h2>
+          <div class="menu-actions">
+            <button id="resume-btn" class="btn-primary" type="button">Resume</button>
+            <button id="pause-reset-btn" class="btn-secondary" type="button">Restart Level</button>
+            <button id="pause-menu-btn" class="btn-secondary" type="button">Main Menu</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Level Complete Overlay -->
+      <section id="level-complete-menu" class="overlay hidden" aria-label="Level Complete">
+        <div class="menu-card">
+          <p class="menu-eyebrow">SECTOR STABILIZED</p>
+          <h2 class="panel-title">Level Complete</h2>
+          <p id="level-complete-summary" class="menu-subtitle">Score: 0</p>
+          <div class="menu-actions">
+            <button id="next-level-btn" class="btn-primary" type="button">Next Level</button>
+            <button id="lc-menu-btn" class="btn-secondary" type="button">Main Menu</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Game Over Overlay -->
+      <section id="game-over-menu" class="overlay hidden" aria-label="Game Over">
+        <div class="menu-card">
+          <p class="menu-eyebrow">THERMAL BREACH</p>
+          <h2 class="panel-title">Game Over</h2>
+          <p id="game-over-summary" class="menu-subtitle">Score: 0</p>
+          <div class="menu-actions">
+            <button id="retry-btn" class="btn-primary" type="button">Retry Level</button>
+            <button id="go-menu-btn" class="btn-secondary" type="button">Main Menu</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Victory Overlay -->
+      <section id="victory-menu" class="overlay hidden" aria-label="Victory">
+        <div class="menu-card">
+          <p class="menu-eyebrow">ALL SECTORS CLEARED</p>
+          <h2 class="menu-title">Victory!</h2>
+          <p id="victory-summary" class="menu-subtitle">Final Score: 0</p>
+          <div class="menu-actions">
+            <button id="play-again-btn" class="btn-primary" type="button">Play Again</button>
+            <button id="victory-menu-btn" class="btn-secondary" type="button">Main Menu</button>
           </div>
         </div>
       </section>
