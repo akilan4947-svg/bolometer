@@ -119,9 +119,10 @@
   function createHeatSources(level) {
     const layouts = {
       1: [
-        { nx: 0.36, ny: 0.44, radius: 0.042, heatIntensity: 0.68 },
-        { nx: 0.56, ny: 0.36, radius: 0.04, heatIntensity: 0.85 },
-        { nx: 0.64, ny: 0.52, radius: 0.042, heatIntensity: 0.54 },
+        // Controlled tutorial layout: 3 reachable, unobstructed sources
+        { nx: 0.38, ny: 0.48, radius: 0.052, heatIntensity: 0.65 },
+        { nx: 0.5, ny: 0.38, radius: 0.05, heatIntensity: 0.8 },
+        { nx: 0.62, ny: 0.48, radius: 0.052, heatIntensity: 0.7 },
       ],
       2: [
         { nx: 0.28, ny: 0.48, radius: 0.038, heatIntensity: 0.72 },
@@ -152,10 +153,16 @@
   }
 
   /**
-   * Divide the fjord channel into 3 separate chambers with alternating
-   * high-friction and zero-friction conditions.
+   * Level 1 is a single controlled tutorial chamber with normal friction.
+   * Levels 2 and 3 divide the fjord into 3 alternating friction chambers.
    */
   function getChambers(level = 1) {
+    if (level === 1) {
+      return [
+        { id: 1, label: "TUTORIAL", minX: 0.0, maxX: 1.0, condition: "normal" },
+      ];
+    }
+
     const startWithZero = level % 2 === 0;
     const cond = (idx) => {
       const isZero = startWithZero ? idx % 2 === 0 : idx % 2 === 1;
@@ -191,10 +198,8 @@
    */
   function createIcebergObstacles(level = 1) {
     const configs = {
-      1: [
-        { nx: 0.34, ny: 0.56, vx: 0.055, radiusNorm: 0.055, minX: 0.27, maxX: 0.48 },
-        { nx: 0.66, ny: 0.47, vx: -0.05, radiusNorm: 0.05, minX: 0.48, maxX: 0.72 },
-      ],
+      // Controlled tutorial: no drifting icebergs obstructing sightlines
+      1: [],
       2: [
         { nx: 0.32, ny: 0.56, vx: 0.075, radiusNorm: 0.055, minX: 0.26, maxX: 0.48 },
         { nx: 0.65, ny: 0.44, vx: -0.07, radiusNorm: 0.052, minX: 0.44, maxX: 0.73 },
@@ -521,6 +526,18 @@
     }
 
     syncHud();
+
+    // Auto-complete the level once every hidden heat source is mapped
+    if (
+      state.heatSources.length > 0 &&
+      state.mappedRecords.length >= state.heatSources.length
+    ) {
+      window.setTimeout(() => {
+        if (state.status === GameState.PLAYING) {
+          completeCurrentLevel();
+        }
+      }, 450);
+    }
   }
 
   function nextLevel() {
@@ -687,22 +704,24 @@
         state.scanFeedback.timer = Math.max(0, state.scanFeedback.timer - dt);
       }
 
-      // Advance timed iceberg calving cycle
-      state.calving.timer -= dt;
-      if (state.calving.flashTimer > 0) {
-        state.calving.flashTimer = Math.max(0, state.calving.flashTimer - dt);
-      }
-      if (state.calving.timer <= 0) {
-        triggerCalvingEvent();
-      }
-      for (let i = state.calving.shards.length - 1; i >= 0; i -= 1) {
-        const shard = state.calving.shards[i];
-        shard.nx += shard.vx * dt;
-        shard.ny += shard.vy * dt;
-        shard.rot += shard.rotSpeed * dt;
-        shard.alpha = Math.max(0, shard.alpha - dt * 0.55);
-        if (shard.alpha <= 0) {
-          state.calving.shards.splice(i, 1);
+      // Advance timed iceberg calving cycle (disabled in Level 1 tutorial)
+      if (state.level > 1) {
+        state.calving.timer -= dt;
+        if (state.calving.flashTimer > 0) {
+          state.calving.flashTimer = Math.max(0, state.calving.flashTimer - dt);
+        }
+        if (state.calving.timer <= 0) {
+          triggerCalvingEvent();
+        }
+        for (let i = state.calving.shards.length - 1; i >= 0; i -= 1) {
+          const shard = state.calving.shards[i];
+          shard.nx += shard.vx * dt;
+          shard.ny += shard.vy * dt;
+          shard.rot += shard.rotSpeed * dt;
+          shard.alpha = Math.max(0, shard.alpha - dt * 0.55);
+          if (shard.alpha <= 0) {
+            state.calving.shards.splice(i, 1);
+          }
         }
       }
 
@@ -812,7 +831,12 @@
       drawScanFeedback(width, height);
       drawThermalMap(width, height);
       drawEnvironmentIndicator();
-      drawCalvingIndicator();
+      if (state.level > 1) {
+        drawCalvingIndicator();
+      }
+      if (state.level === 1 && state.status === GameState.PLAYING) {
+        drawTutorialPrompt(width);
+      }
     }
   }
 
@@ -1693,6 +1717,39 @@
     ctx.textAlign = "left";
     ctx.textBaseline = "middle";
     ctx.fillText(label, x + 20, y + boxH / 2 + 0.5);
+    ctx.restore();
+  }
+
+  /**
+   * Draw concise tutorial guidance during Level 1.
+   */
+  function drawTutorialPrompt(width) {
+    const mapped = state.mappedRecords.length;
+    const total = state.heatSources.length;
+    const remaining = Math.max(0, total - mapped);
+    const text =
+      mapped === 0
+        ? "TUTORIAL: Aim with Mouse • Left-Click or SPACE to Scan the Fjord"
+        : `GREAT! ${remaining} hidden heat source${remaining === 1 ? "" : "s"} left to map`;
+
+    ctx.save();
+    ctx.font = "600 12px system-ui, sans-serif";
+    const textW = ctx.measureText(text).width;
+    const boxW = textW + 28;
+    const boxH = 26;
+    const x = (width - boxW) / 2;
+    const y = 14;
+
+    ctx.fillStyle = "rgba(8, 22, 36, 0.86)";
+    ctx.strokeStyle = "rgba(78, 205, 196, 0.65)";
+    ctx.lineWidth = 1.25;
+    ctx.fillRect(x, y, boxW, boxH);
+    ctx.strokeRect(x, y, boxW, boxH);
+
+    ctx.fillStyle = "#e6f5fc";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(text, width / 2, y + boxH / 2 + 0.5);
     ctx.restore();
   }
 
